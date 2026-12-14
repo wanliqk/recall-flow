@@ -1,0 +1,278 @@
+<script setup lang="ts">
+import {
+  parseClozeTemplate,
+  type CardDto,
+  type ClozeContent,
+  type ExactContent,
+  type FlashcardContent,
+} from '@recall-flow/shared';
+import { ElMessage } from 'element-plus';
+import { computed, reactive, ref, watch } from 'vue';
+import { ApiClientError } from '@/api/client';
+import { createCard, updateCard } from '@/api/decks';
+
+type BasicMode = 'exact' | 'cloze' | 'flashcard';
+
+const props = defineProps<{
+  modelValue: boolean;
+  deckId: string;
+  editingCard?: CardDto | null;
+}>();
+
+const emit = defineEmits<{
+  (e: 'update:modelValue', value: boolean): void;
+  (e: 'saved'): void;
+}>();
+
+const visible = computed({
+  get: () => props.modelValue,
+  set: (v) => emit('update:modelValue', v),
+});
+
+const saving = ref(false);
+const errorMessage = ref('');
+
+const form = reactive<{
+  mode: BasicMode;
+  title: string;
+  prompt: string;
+  exactItemsText: string;
+  exactOrdered: boolean;
+  clozeTemplate: string;
+  flashcardBack: string;
+  notes: string;
+}>({
+  mode: 'flashcard',
+  title: '',
+  prompt: '',
+  exactItemsText: '',
+  exactOrdered: true,
+  clozeTemplate: '',
+  flashcardBack: '',
+  notes: '',
+});
+
+const clozePreview = computed(() => parseClozeTemplate(form.clozeTemplate));
+
+watch(
+  () => [props.modelValue, props.editingCard] as const,
+  ([open, card]) => {
+    if (!open) return;
+    errorMessage.value = '';
+    if (card && (card.mode === 'exact' || card.mode === 'cloze' || card.mode === 'flashcard')) {
+      form.mode = card.mode;
+      form.title = card.title;
+      form.prompt = card.prompt;
+      if (card.mode === 'exact') {
+        const c = card.content as ExactContent;
+        form.exactItemsText = (c.items ?? []).join('\n');
+        form.exactOrdered = c.ordered ?? true;
+        form.notes = c.notes ?? '';
+      } else if (card.mode === 'cloze') {
+        const c = card.content as ClozeContent;
+        form.clozeTemplate = c.template ?? '';
+        form.notes = c.notes ?? '';
+      } else {
+        const c = card.content as FlashcardContent;
+        form.flashcardBack = c.back ?? '';
+        form.notes = c.notes ?? '';
+      }
+    } else {
+      form.mode = 'flashcard';
+      form.title = '';
+      form.prompt = '';
+      form.exactItemsText = '';
+      form.exactOrdered = true;
+      form.clozeTemplate = '';
+      form.flashcardBack = '';
+      form.notes = '';
+    }
+  },
+  { immediate: true },
+);
+
+async function onSubmit() {
+  errorMessage.value = '';
+
+  if (!form.prompt.trim()) {
+    errorMessage.value = '请填写题面 / 提示';
+    return;
+  }
+
+  let content: unknown;
+  if (form.mode === 'exact') {
+    const items = form.exactItemsText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (items.length === 0) {
+      errorMessage.value = '精确背诵至少需要填写一条内容（每行一条）';
+      return;
+    }
+    content = {
+      items,
+      ordered: form.exactOrdered,
+      ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
+    };
+  } else if (form.mode === 'cloze') {
+    if (clozePreview.value.blanks.length === 0) {
+      errorMessage.value = '挖空模板中请至少使用一个 {{词条}} 标记';
+      return;
+    }
+    content = {
+      template: form.clozeTemplate.trim(),
+      ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
+    };
+  } else {
+    if (!form.flashcardBack.trim()) {
+      errorMessage.value = '请填写闪卡背面答案';
+      return;
+    }
+    content = {
+      back: form.flashcardBack.trim(),
+      ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
+    };
+  }
+
+  saving.value = true;
+  try {
+    if (props.editingCard) {
+      await updateCard(props.editingCard.id, {
+        title: form.title.trim(),
+        prompt: form.prompt.trim(),
+        content,
+      });
+      ElMessage.success('条目已更新');
+    } else {
+      await createCard({
+        deckId: props.deckId,
+        mode: form.mode,
+        title: form.title.trim(),
+        prompt: form.prompt.trim(),
+        content,
+        tags: [],
+      });
+      ElMessage.success('条目已创建');
+    }
+    visible.value = false;
+    emit('saved');
+  } catch (err) {
+    errorMessage.value = err instanceof ApiClientError ? err.message : '保存失败，请重试';
+  } finally {
+    saving.value = false;
+  }
+}
+</script>
+
+<template>
+  <el-dialog
+    v-model="visible"
+    :title="editingCard ? '编辑条目' : '新建条目'"
+    width="min(560px, 94vw)"
+    destroy-on-close
+  >
+    <el-alert
+      v-if="errorMessage"
+      :title="errorMessage"
+      type="error"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 14px"
+    />
+
+    <el-form label-position="top" @submit.prevent="onSubmit">
+      <el-form-item label="记忆模式">
+        <el-radio-group v-model="form.mode" :disabled="Boolean(editingCard)">
+          <el-radio-button value="exact">精确背诵 / 清单</el-radio-button>
+          <el-radio-button value="cloze">挖空填空</el-radio-button>
+          <el-radio-button value="flashcard">闪卡</el-radio-button>
+        </el-radio-group>
+      </el-form-item>
+
+      <el-form-item label="标题（可选）">
+        <el-input v-model="form.title" placeholder="例如：TCP 三次握手" />
+      </el-form-item>
+
+      <el-form-item label="题面 / 回忆提示">
+        <el-input
+          v-model="form.prompt"
+          type="textarea"
+          :rows="2"
+          placeholder="例如：请按顺序默写 OOP 三大特性"
+        />
+      </el-form-item>
+
+      <template v-if="form.mode === 'exact'">
+        <el-form-item label="标准条目（每行一条）">
+          <el-input
+            v-model="form.exactItemsText"
+            type="textarea"
+            :rows="5"
+            placeholder="封装&#10;继承&#10;多态"
+          />
+        </el-form-item>
+        <el-form-item label="顺序要求">
+          <el-switch
+            v-model="form.exactOrdered"
+            active-text="严格按顺序"
+            inactive-text="不限顺序"
+          />
+        </el-form-item>
+      </template>
+
+      <template v-else-if="form.mode === 'cloze'">
+        <el-form-item label="挖空模板（使用 {{词条}} 标记空位）">
+          <el-input
+            v-model="form.clozeTemplate"
+            type="textarea"
+            :rows="4"
+            placeholder="例如：三次握手依次发送 {{SYN}}、{{SYN-ACK}}、{{ACK}}。"
+          />
+        </el-form-item>
+        <div v-if="clozePreview.blanks.length > 0" class="rf-cloze-preview">
+          <span>检测到 {{ clozePreview.blanks.length }} 个空位：</span>
+          <el-tag
+            v-for="(blank, idx) in clozePreview.blanks"
+            :key="idx"
+            size="small"
+            style="margin-right: 6px"
+          >
+            {{ idx + 1 }}. {{ blank }}
+          </el-tag>
+        </div>
+      </template>
+
+      <template v-else>
+        <el-form-item label="背面答案">
+          <el-input
+            v-model="form.flashcardBack"
+            type="textarea"
+            :rows="4"
+            placeholder="填写标准答案或核心要点"
+          />
+        </el-form-item>
+      </template>
+
+      <el-form-item label="补充备注（可选）">
+        <el-input v-model="form.notes" type="textarea" :rows="2" placeholder="口诀、出处或易错提醒" />
+      </el-form-item>
+    </el-form>
+
+    <template #footer>
+      <el-button @click="visible = false">取消</el-button>
+      <el-button type="primary" :loading="saving" @click="onSubmit">保存</el-button>
+    </template>
+  </el-dialog>
+</template>
+
+<style scoped>
+.rf-cloze-preview {
+  margin-bottom: 14px;
+  font-size: 13px;
+  color: var(--rf-text-muted);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+</style>

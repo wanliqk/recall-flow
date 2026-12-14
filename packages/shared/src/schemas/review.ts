@@ -1,0 +1,125 @@
+import { z } from 'zod';
+import { CardModeSchema, FsrsRatingSchema, FsrsStateSchema } from './card.js';
+
+export const CardScheduleDtoSchema = z.object({
+  cardId: z.string(),
+  due: z.number().int(),
+  stability: z.number(),
+  difficulty: z.number(),
+  elapsedDays: z.number().int(),
+  scheduledDays: z.number().int(),
+  reps: z.number().int(),
+  lapses: z.number().int(),
+  state: FsrsStateSchema,
+  lastReview: z.number().int().nullable(),
+  updatedAt: z.number().int(),
+});
+
+export type CardScheduleDto = z.infer<typeof CardScheduleDtoSchema>;
+
+export const CardDtoSchema = z.object({
+  id: z.string(),
+  deckId: z.string(),
+  deckName: z.string().optional(),
+  mode: CardModeSchema,
+  title: z.string(),
+  prompt: z.string(),
+  content: z.unknown(),
+  tags: z.array(z.string()),
+  suspended: z.boolean(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+  schedule: CardScheduleDtoSchema,
+});
+
+export type CardDto = z.infer<typeof CardDtoSchema>;
+
+export const CreateCardRequestSchema = z.object({
+  deckId: z.string().min(1, '请选择所属卡组'),
+  mode: CardModeSchema,
+  title: z.string().trim().max(120).default(''),
+  prompt: z.string().trim().min(1, '题面/提示不能为空').max(4000),
+  content: z.unknown(),
+  tags: z.array(z.string().trim().min(1).max(32)).max(20).default([]),
+});
+
+export type CreateCardRequest = z.infer<typeof CreateCardRequestSchema>;
+
+export const UpdateCardRequestSchema = z.object({
+  deckId: z.string().min(1).optional(),
+  title: z.string().trim().max(120).optional(),
+  prompt: z.string().trim().min(1, '题面/提示不能为空').max(4000).optional(),
+  content: z.unknown().optional(),
+  tags: z.array(z.string().trim().min(1).max(32)).max(20).optional(),
+  suspended: z.boolean().optional(),
+});
+
+export type UpdateCardRequest = z.infer<typeof UpdateCardRequestSchema>;
+
+export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
+  z.object({
+    cardId: z.string().min(1),
+    mode: z.literal('exact'),
+    userText: z.string().optional(),
+    userItems: z.array(z.string()).optional(),
+    ratingOverride: FsrsRatingSchema.optional(),
+    durationMs: z.number().int().min(0).optional(),
+    hintLevelUsed: z.number().int().min(0).max(3).default(0),
+  }),
+  z.object({
+    cardId: z.string().min(1),
+    mode: z.literal('cloze'),
+    userAnswers: z.array(z.string()).optional(),
+    fullTextInput: z.string().optional(),
+    ratingOverride: FsrsRatingSchema.optional(),
+    durationMs: z.number().int().min(0).optional(),
+    hintLevelUsed: z.number().int().min(0).max(3).default(0),
+  }),
+  z.object({
+    cardId: z.string().min(1),
+    mode: z.literal('flashcard'),
+    rating: FsrsRatingSchema,
+    durationMs: z.number().int().min(0).optional(),
+    hintLevelUsed: z.number().int().min(0).max(3).default(0),
+  }),
+]);
+
+export type SubmitReviewRequest = z.infer<typeof SubmitReviewRequestSchema>;
+
+export interface ReviewQueueResponse {
+  items: CardDto[];
+  totalDue: number;
+}
+
+export interface SubmitReviewResponse {
+  reviewLogId: string;
+  cardId: string;
+  mode: 'exact' | 'cloze' | 'flashcard';
+  passed: boolean;
+  rating: 1 | 2 | 3 | 4;
+  judgeResult: unknown;
+  schedule: CardScheduleDto;
+}
+
+export interface ReviewLogSummary {
+  id: string;
+  cardId: string;
+  cardTitle: string;
+  cardPrompt: string;
+  deckId: string;
+  deckName: string;
+  mode: string;
+  rating: number;
+  stateBefore: number;
+  stateAfter: number;
+  scheduledDays: number;
+  reviewedAt: number;
+}
+
+export interface ReviewStatsResponse {
+  dueCount: number;
+  reviewedTodayCount: number;
+  totalCardsCount: number;
+  totalDecksCount: number;
+  recentLogs: ReviewLogSummary[];
+}

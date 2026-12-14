@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import {
+  judgeClozeAnswer,
+  judgeExactAnswer,
+  normalizeExactText,
+  parseClozeTemplate,
+} from '../index.js';
+
+describe('exact recall judge', () => {
+  it('normalizes whitespace, leading numbering, and Chinese/English punctuation while keeping words & numbers', () => {
+    expect(normalizeExactText('1. 第一条，内容（2026）！')).toBe('第一条内容2026');
+    expect(normalizeExactText('（2） HTTP/2.0 多路复用；')).toBe('http20多路复用');
+    expect(normalizeExactText('① 保持 100% 准确')).toBe('保持100准确');
+    expect(normalizeExactText('2026年目标')).toBe('2026年目标');
+  });
+
+  it('judges ordered exact list strictly by order and item count', () => {
+    const expected = ['封装', '继承', '多态'];
+
+    const passRes = judgeExactAnswer(expected, '1. 封装！\n2、继承；\n3) 多态。', true);
+    expect(passRes.passed).toBe(true);
+    expect(passRes.matchedCount).toBe(3);
+
+    const wrongOrder = judgeExactAnswer(expected, '继承\n封装\n多态', true);
+    expect(wrongOrder.passed).toBe(false);
+    expect(wrongOrder.matchedCount).toBe(1);
+
+    const extraLine = judgeExactAnswer(expected, '封装\n继承\n多态\n抽象', true);
+    expect(extraLine.passed).toBe(false);
+    expect(extraLine.extraItems).toEqual(['抽象']);
+  });
+
+  it('judges unordered exact list regardless of order but enforces exact count & text', () => {
+    const expected = ['TCP', 'UDP', 'QUIC'];
+
+    const passRes = judgeExactAnswer(expected, '- quic\n- TCP\n- udp', false);
+    expect(passRes.passed).toBe(true);
+    expect(passRes.matchedCount).toBe(3);
+
+    const missingOne = judgeExactAnswer(expected, 'TCP\nUDP', false);
+    expect(missingOne.passed).toBe(false);
+    expect(missingOne.matchedCount).toBe(2);
+  });
+});
+
+describe('cloze parser and judge', () => {
+  it('parses {{...}} blanks into segments and full text', () => {
+    const parsed = parseClozeTemplate('HTTP {{409}} 表示 {{Conflict}}，常用于重复初始化。');
+    expect(parsed.blanks).toEqual(['409', 'Conflict']);
+    expect(parsed.fullText).toBe('HTTP 409 表示 Conflict，常用于重复初始化。');
+    expect(parsed.segments).toHaveLength(5);
+  });
+
+  it('judges per-blank answers and full-text recall', () => {
+    const template = '三次握手依次发送 {{SYN}}、{{SYN-ACK}}、{{ACK}}。';
+
+    const passBlanks = judgeClozeAnswer(template, {
+      userAnswers: ['syn', 'SYN ACK', 'ACK'],
+    });
+    expect(passBlanks.passed).toBe(true);
+    expect(passBlanks.matchedCount).toBe(3);
+
+    const failBlanks = judgeClozeAnswer(template, {
+      userAnswers: ['SYN', 'FIN', 'ACK'],
+    });
+    expect(failBlanks.passed).toBe(false);
+    expect(failBlanks.blankResults[1]?.matched).toBe(false);
+
+    const passFull = judgeClozeAnswer(template, {
+      fullTextInput: '三次握手依次发送SYN SYNACK ACK',
+    });
+    expect(passFull.passed).toBe(true);
+  });
+});

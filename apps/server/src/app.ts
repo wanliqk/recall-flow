@@ -7,7 +7,10 @@ import type { AppDatabase } from './db/index.js';
 import { AppError, handleAppError } from './lib/errors.js';
 import { attachSession, type AppBindings } from './middleware/auth.js';
 import { createAuthRoutes } from './routes/auth.js';
+import { createCardRoutes } from './routes/cards.js';
+import { createDeckRoutes } from './routes/decks.js';
 import { createHealthRoutes } from './routes/health.js';
+import { createReviewRoutes } from './routes/review.js';
 
 export interface CreateAppOptions {
   db: AppDatabase;
@@ -26,6 +29,11 @@ export function createApp({ db, config, version = '0.1.0' }: CreateAppOptions) {
   // Public & auth routes
   app.route('/api/health', createHealthRoutes(db, version));
   app.route('/api/auth', createAuthRoutes(db, config));
+
+  // Protected domain routes
+  app.route('/api/decks', createDeckRoutes(db));
+  app.route('/api/cards', createCardRoutes(db));
+  app.route('/api/review', createReviewRoutes(db));
 
   // API 404 fallback
   app.all('/api/*', () => {
