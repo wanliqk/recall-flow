@@ -15,7 +15,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const sessionTtlDays = Number.parseInt(env.SESSION_TTL_DAYS ?? '30', 10);
 
   return {
-    host: env.HOST ?? '127.0.0.1',
+    host: env.HOST ?? '0.0.0.0',
     port: Number.isNaN(port) ? 3001 : port,
     nodeEnv: env.NODE_ENV ?? 'development',
     databasePath: env.DATABASE_PATH ?? path.resolve(process.cwd(), 'data/recall-flow.sqlite'),
