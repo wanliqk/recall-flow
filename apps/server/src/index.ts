@@ -1,8 +1,15 @@
-import 'dotenv/config';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
 import { serve } from '@hono/node-server';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { createDatabase, runMigrations } from './db/index.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Load local .env first, then fallback to monorepo root .env
+dotenv.config();
+dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
 const config = loadConfig();
 const dbHandle = createDatabase(config.databasePath);
