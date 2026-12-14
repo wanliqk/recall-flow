@@ -4,7 +4,7 @@
 
 ### M1 全栈工程底座与认证数据层
 
-状态：TODO
+状态：DONE
 
 - 初始化 pnpm monorepo：`packages/shared`、`apps/server`（Hono + Drizzle + SQLite + `ts-fsrs`）、`apps/web`（Vue 3 + TypeScript + Vite + Pinia + Vue Router + Element Plus）。
 - 实现数据库 Schema（`decks`、`cards`、`card_schedules`、`review_logs`、`auth`）与迁移。

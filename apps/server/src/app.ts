@@ -1,0 +1,49 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { Hono } from 'hono';
+import type { ServerConfig } from './config.js';
+import type { AppDatabase } from './db/index.js';
+import { AppError, handleAppError } from './lib/errors.js';
+import { attachSession, type AppBindings } from './middleware/auth.js';
+import { createAuthRoutes } from './routes/auth.js';
+import { createHealthRoutes } from './routes/health.js';
+
+export interface CreateAppOptions {
+  db: AppDatabase;
+  config: ServerConfig;
+  version?: string;
+}
+
+export function createApp({ db, config, version = '0.1.0' }: CreateAppOptions) {
+  const app = new Hono<AppBindings>();
+
+  app.onError(handleAppError);
+
+  // Attach session to all API requests
+  app.use('/api/*', attachSession(db));
+
+  // Public & auth routes
+  app.route('/api/health', createHealthRoutes(db, version));
+  app.route('/api/auth', createAuthRoutes(db, config));
+
+  // API 404 fallback
+  app.all('/api/*', () => {
+    throw new AppError(404, 'NOT_FOUND', '请求的接口不存在');
+  });
+
+  // Production static web hosting (same-origin monolith)
+  if (config.webDistDir && fs.existsSync(config.webDistDir)) {
+    const webRoot = path.resolve(config.webDistDir);
+    const indexHtmlPath = path.join(webRoot, 'index.html');
+
+    app.use('/*', serveStatic({ root: webRoot }));
+
+    if (fs.existsSync(indexHtmlPath)) {
+      const indexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+      app.get('*', (c) => c.html(indexHtml));
+    }
+  }
+
+  return app;
+}

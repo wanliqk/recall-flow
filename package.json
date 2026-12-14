@@ -1,0 +1,19 @@
+{
+  "name": "recall-flow",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@11.20.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @recall-flow/server --filter @recall-flow/web dev",
+    "dev:server": "pnpm --filter @recall-flow/server dev",
+    "dev:web": "pnpm --filter @recall-flow/web dev",
+    "build": "pnpm --filter @recall-flow/shared build && pnpm --filter @recall-flow/server build && pnpm --filter @recall-flow/web build",
+    "typecheck": "pnpm --filter @recall-flow/shared typecheck && pnpm --filter @recall-flow/server typecheck && pnpm --filter @recall-flow/web typecheck",
+    "test": "pnpm --filter @recall-flow/shared test && pnpm --filter @recall-flow/server test && pnpm --filter @recall-flow/web test",
+    "db:generate": "pnpm --filter @recall-flow/server db:generate",
+    "db:migrate": "pnpm --filter @recall-flow/server db:migrate"
+  }
+}

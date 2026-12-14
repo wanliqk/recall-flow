@@ -1,0 +1,58 @@
+:root {
+  --rf-bg: #f6f8fb;
+  --rf-surface: #ffffff;
+  --rf-border: #e4e7ed;
+  --rf-text: #1f2937;
+  --rf-text-muted: #6b7280;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: var(--rf-bg);
+  color: var(--rf-text);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+}
+
+.rf-auth-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.rf-auth-card {
+  width: 100%;
+  max-width: 420px;
+}
+
+.rf-auth-header {
+  text-align: center;
+  margin-bottom: 20px;
+}
+
+.rf-auth-header h1 {
+  margin: 0 0 8px;
+  font-size: 24px;
+  font-weight: 700;
+}
+
+.rf-auth-header p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--rf-text-muted);
+}
+
+.rf-submit-btn {
+  width: 100%;
+}
