@@ -4,16 +4,20 @@ import {
   SubmitReviewRequestSchema,
   judgeClozeAnswer,
   judgeExactAnswer,
+  normalizeExactText,
   parseCardContent,
   type ClozeContent,
   type ExactContent,
   type FsrsRating,
   type FsrsState,
   type ReviewStatsResponse,
+  type SemanticJudgeResult,
+  type SemanticQaContent,
   type SubmitReviewResponse,
 } from '@recall-flow/shared';
 import { and, asc, desc, eq, gte, lte, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
+import type { AiGateway } from '../ai/gateway.js';
 import type { AppDatabase } from '../db/index.js';
 import { cardSchedules, cards, decks, reviewLogs } from '../db/schema.js';
 import { AppError } from '../lib/errors.js';
@@ -21,7 +25,18 @@ import { scheduleCardReview, type CardScheduleRecord } from '../lib/fsrs.js';
 import { requireAuth, requireCsrf, type AppBindings } from '../middleware/auth.js';
 import { serializeCardRow } from './cards.js';
 
-export function createReviewRoutes(db: AppDatabase) {
+export function applyHintRatingCap(rating: FsrsRating, hintLevelUsed: number): FsrsRating {
+  if (rating === 1) return 1;
+  if (hintLevelUsed >= 2) {
+    return Math.min(rating, 2) as FsrsRating;
+  }
+  if (hintLevelUsed === 1) {
+    return Math.min(rating, 3) as FsrsRating;
+  }
+  return rating;
+}
+
+export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
   const router = new Hono<AppBindings>();
 
   router.use('*', requireAuth, requireCsrf);
@@ -96,34 +111,6 @@ export function createReviewRoutes(db: AppDatabase) {
       throw new AppError(400, 'VALIDATION_ERROR', '提交的记忆模式与条目不匹配');
     }
 
-    let passed = false;
-    let rating: FsrsRating = 1;
-    let judgeResult: unknown = null;
-
-    if (parsed.mode === 'exact') {
-      const content = parseCardContent('exact', JSON.parse(row.card.contentJson)) as ExactContent;
-      const input = parsed.userItems ?? parsed.userText ?? '';
-      const result = judgeExactAnswer(content.items, input, content.ordered);
-      passed = result.passed;
-      rating = passed ? (parsed.ratingOverride ?? 3) : 1;
-      judgeResult = result;
-    } else if (parsed.mode === 'cloze') {
-      const content = parseCardContent('cloze', JSON.parse(row.card.contentJson)) as ClozeContent;
-      const result = judgeClozeAnswer(content.template, {
-        userAnswers: parsed.userAnswers,
-        fullTextInput: parsed.fullTextInput,
-      });
-      passed = result.passed;
-      rating = passed ? (parsed.ratingOverride ?? 3) : 1;
-      judgeResult = result;
-    } else {
-      rating = parsed.rating;
-      passed = rating >= 2;
-      judgeResult = { selfRating: rating };
-    }
-
-    const now = new Date();
-    const nowMs = now.getTime();
     const currentSchedule: CardScheduleRecord = {
       cardId: row.schedule.cardId,
       due: row.schedule.due,
@@ -139,6 +126,116 @@ export function createReviewRoutes(db: AppDatabase) {
       updatedAt: row.schedule.updatedAt,
     };
 
+    let passed = false;
+    let rawRating: FsrsRating = 1;
+    let judgeResult: unknown = null;
+
+    if (parsed.mode === 'exact') {
+      const content = parseCardContent('exact', JSON.parse(row.card.contentJson)) as ExactContent;
+      const input = parsed.userItems ?? parsed.userText ?? '';
+      const result = judgeExactAnswer(content.items, input, content.ordered);
+      passed = result.passed;
+      rawRating = passed ? (parsed.ratingOverride ?? 3) : 1;
+      judgeResult = result;
+    } else if (parsed.mode === 'cloze') {
+      const content = parseCardContent('cloze', JSON.parse(row.card.contentJson)) as ClozeContent;
+      const result = judgeClozeAnswer(content.template, {
+        userAnswers: parsed.userAnswers,
+        fullTextInput: parsed.fullTextInput,
+      });
+      passed = result.passed;
+      rawRating = passed ? (parsed.ratingOverride ?? 3) : 1;
+      judgeResult = result;
+    } else if (parsed.mode === 'flashcard') {
+      rawRating = parsed.rating;
+      passed = rawRating >= 2;
+      judgeResult = { selfRating: rawRating };
+    } else if (parsed.mode === 'semantic_qa') {
+      const content = parseCardContent(
+        'semantic_qa',
+        JSON.parse(row.card.contentJson),
+      ) as SemanticQaContent;
+
+      let semanticResult: SemanticJudgeResult;
+      const refNorm = content.referenceAnswer
+        ? normalizeExactText(content.referenceAnswer)
+        : '';
+      const userNorm = normalizeExactText(parsed.userAnswer);
+
+      // Exact hit short-circuit without calling AI
+      if (refNorm.length > 0 && userNorm === refNorm) {
+        semanticResult = {
+          verdict: 'correct',
+          shortCircuited: true,
+          feedback: '精确命中参考答案（本地规则短路通过）。',
+          matchedKeyPoints: content.keyPoints ?? [],
+          missedKeyPoints: [],
+        };
+      } else {
+        semanticResult = await aiGateway.judgeSemanticAnswer(
+          {
+            id: row.card.id,
+            mode: 'semantic_qa',
+            title: row.card.title,
+            prompt: row.card.prompt,
+            content,
+          },
+          parsed.userAnswer,
+        );
+      }
+
+      // Critical rule: unverifiable / AI failure / timeout MUST NOT record a mistake or advance schedule
+      if (semanticResult.verdict === 'unverifiable') {
+        const unrecordedResponse: SubmitReviewResponse = {
+          recorded: false,
+          retryable: true,
+          cardId: row.card.id,
+          mode: 'semantic_qa',
+          passed: false,
+          rating: null,
+          judgeResult: semanticResult,
+          schedule: {
+            cardId: currentSchedule.cardId,
+            due: currentSchedule.due,
+            stability: currentSchedule.stability,
+            difficulty: currentSchedule.difficulty,
+            elapsedDays: currentSchedule.elapsedDays,
+            scheduledDays: currentSchedule.scheduledDays,
+            reps: currentSchedule.reps,
+            lapses: currentSchedule.lapses,
+            state: currentSchedule.state,
+            lastReview: currentSchedule.lastReview,
+            updatedAt: currentSchedule.updatedAt,
+          },
+        };
+        return c.json(unrecordedResponse);
+      }
+
+      judgeResult = semanticResult;
+      if (semanticResult.verdict === 'correct') {
+        passed = true;
+        rawRating = parsed.ratingOverride ?? 3;
+      } else if (semanticResult.verdict === 'partial') {
+        passed = true;
+        rawRating = 2;
+      } else {
+        passed = false;
+        rawRating = 1;
+      }
+    } else {
+      // feynman mode final submission
+      rawRating = parsed.rating;
+      passed = rawRating >= 2;
+      judgeResult = {
+        summary: parsed.summary,
+        turnCount: parsed.turns.filter((t) => t.role === 'user').length,
+      };
+    }
+
+    const rating = applyHintRatingCap(rawRating, parsed.hintLevelUsed);
+
+    const now = new Date();
+    const nowMs = now.getTime();
     const nextSchedule = scheduleCardReview(currentSchedule, rating, now);
     const reviewLogId = randomUUID();
 
@@ -180,6 +277,7 @@ export function createReviewRoutes(db: AppDatabase) {
     });
 
     const response: SubmitReviewResponse = {
+      recorded: true,
       reviewLogId,
       cardId: row.card.id,
       mode: parsed.mode,

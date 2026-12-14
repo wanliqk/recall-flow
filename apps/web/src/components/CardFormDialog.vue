@@ -2,16 +2,17 @@
 import {
   parseClozeTemplate,
   type CardDto,
+  type CardMode,
   type ClozeContent,
   type ExactContent,
+  type FeynmanContent,
   type FlashcardContent,
+  type SemanticQaContent,
 } from '@recall-flow/shared';
 import { ElMessage } from 'element-plus';
 import { computed, reactive, ref, watch } from 'vue';
 import { ApiClientError } from '@/api/client';
 import { createCard, updateCard } from '@/api/decks';
-
-type BasicMode = 'exact' | 'cloze' | 'flashcard';
 
 const props = defineProps<{
   modelValue: boolean;
@@ -33,13 +34,18 @@ const saving = ref(false);
 const errorMessage = ref('');
 
 const form = reactive<{
-  mode: BasicMode;
+  mode: CardMode;
   title: string;
   prompt: string;
   exactItemsText: string;
   exactOrdered: boolean;
   clozeTemplate: string;
   flashcardBack: string;
+  semanticRefAnswer: string;
+  semanticKeyPointsText: string;
+  feynmanOutline: string;
+  feynmanKeyPointsText: string;
+  feynmanMaxFollowUps: number;
   notes: string;
 }>({
   mode: 'flashcard',
@@ -49,6 +55,11 @@ const form = reactive<{
   exactOrdered: true,
   clozeTemplate: '',
   flashcardBack: '',
+  semanticRefAnswer: '',
+  semanticKeyPointsText: '',
+  feynmanOutline: '',
+  feynmanKeyPointsText: '',
+  feynmanMaxFollowUps: 3,
   notes: '',
 });
 
@@ -59,7 +70,7 @@ watch(
   ([open, card]) => {
     if (!open) return;
     errorMessage.value = '';
-    if (card && (card.mode === 'exact' || card.mode === 'cloze' || card.mode === 'flashcard')) {
+    if (card) {
       form.mode = card.mode;
       form.title = card.title;
       form.prompt = card.prompt;
@@ -72,10 +83,21 @@ watch(
         const c = card.content as ClozeContent;
         form.clozeTemplate = c.template ?? '';
         form.notes = c.notes ?? '';
-      } else {
+      } else if (card.mode === 'flashcard') {
         const c = card.content as FlashcardContent;
         form.flashcardBack = c.back ?? '';
         form.notes = c.notes ?? '';
+      } else if (card.mode === 'semantic_qa') {
+        const c = card.content as SemanticQaContent;
+        form.semanticRefAnswer = c.referenceAnswer ?? '';
+        form.semanticKeyPointsText = (c.keyPoints ?? []).join('\n');
+        form.notes = c.notes ?? '';
+      } else {
+        const c = card.content as FeynmanContent;
+        form.feynmanOutline = c.referenceOutline ?? '';
+        form.feynmanKeyPointsText = (c.keyPoints ?? []).join('\n');
+        form.feynmanMaxFollowUps = c.maxFollowUps ?? 3;
+        form.notes = '';
       }
     } else {
       form.mode = 'flashcard';
@@ -85,11 +107,23 @@ watch(
       form.exactOrdered = true;
       form.clozeTemplate = '';
       form.flashcardBack = '';
+      form.semanticRefAnswer = '';
+      form.semanticKeyPointsText = '';
+      form.feynmanOutline = '';
+      form.feynmanKeyPointsText = '';
+      form.feynmanMaxFollowUps = 3;
       form.notes = '';
     }
   },
   { immediate: true },
 );
+
+function splitLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
 async function onSubmit() {
   errorMessage.value = '';
@@ -101,10 +135,7 @@ async function onSubmit() {
 
   let content: unknown;
   if (form.mode === 'exact') {
-    const items = form.exactItemsText
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const items = splitLines(form.exactItemsText);
     if (items.length === 0) {
       errorMessage.value = '精确背诵至少需要填写一条内容（每行一条）';
       return;
@@ -123,7 +154,7 @@ async function onSubmit() {
       template: form.clozeTemplate.trim(),
       ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
     };
-  } else {
+  } else if (form.mode === 'flashcard') {
     if (!form.flashcardBack.trim()) {
       errorMessage.value = '请填写闪卡背面答案';
       return;
@@ -131,6 +162,18 @@ async function onSubmit() {
     content = {
       back: form.flashcardBack.trim(),
       ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
+    };
+  } else if (form.mode === 'semantic_qa') {
+    content = {
+      ...(form.semanticRefAnswer.trim() ? { referenceAnswer: form.semanticRefAnswer.trim() } : {}),
+      keyPoints: splitLines(form.semanticKeyPointsText),
+      ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
+    };
+  } else {
+    content = {
+      ...(form.feynmanOutline.trim() ? { referenceOutline: form.feynmanOutline.trim() } : {}),
+      keyPoints: splitLines(form.feynmanKeyPointsText),
+      maxFollowUps: form.feynmanMaxFollowUps,
     };
   }
 
@@ -168,7 +211,7 @@ async function onSubmit() {
   <el-dialog
     v-model="visible"
     :title="editingCard ? '编辑条目' : '新建条目'"
-    width="min(560px, 94vw)"
+    width="min(600px, 94vw)"
     destroy-on-close
   >
     <el-alert
@@ -182,15 +225,17 @@ async function onSubmit() {
 
     <el-form label-position="top" @submit.prevent="onSubmit">
       <el-form-item label="记忆模式">
-        <el-radio-group v-model="form.mode" :disabled="Boolean(editingCard)">
-          <el-radio-button value="exact">精确背诵 / 清单</el-radio-button>
+        <el-radio-group v-model="form.mode" :disabled="Boolean(editingCard)" size="small">
+          <el-radio-button value="exact">精确背诵</el-radio-button>
           <el-radio-button value="cloze">挖空填空</el-radio-button>
           <el-radio-button value="flashcard">闪卡</el-radio-button>
+          <el-radio-button value="semantic_qa">面试问答</el-radio-button>
+          <el-radio-button value="feynman">费曼口述</el-radio-button>
         </el-radio-group>
       </el-form-item>
 
       <el-form-item label="标题（可选）">
-        <el-input v-model="form.title" placeholder="例如：TCP 三次握手" />
+        <el-input v-model="form.title" placeholder="例如：TCP 三次握手 / SQLite WAL" />
       </el-form-item>
 
       <el-form-item label="题面 / 回忆提示">
@@ -198,7 +243,7 @@ async function onSubmit() {
           v-model="form.prompt"
           type="textarea"
           :rows="2"
-          placeholder="例如：请按顺序默写 OOP 三大特性"
+          placeholder="填写需要回忆的问题或主题"
         />
       </el-form-item>
 
@@ -242,7 +287,7 @@ async function onSubmit() {
         </div>
       </template>
 
-      <template v-else>
+      <template v-else-if="form.mode === 'flashcard'">
         <el-form-item label="背面答案">
           <el-input
             v-model="form.flashcardBack"
@@ -253,7 +298,48 @@ async function onSubmit() {
         </el-form-item>
       </template>
 
-      <el-form-item label="补充备注（可选）">
+      <template v-else-if="form.mode === 'semantic_qa'">
+        <el-form-item label="参考答案（可选，精确命中将本地短路通过）">
+          <el-input
+            v-model="form.semanticRefAnswer"
+            type="textarea"
+            :rows="3"
+            placeholder="填写参考答案"
+          />
+        </el-form-item>
+        <el-form-item label="关键得分点（可选，每行一条）">
+          <el-input
+            v-model="form.semanticKeyPointsText"
+            type="textarea"
+            :rows="3"
+            placeholder="每行一个关键得分点，供 AI 语义判定对照"
+          />
+        </el-form-item>
+      </template>
+
+      <template v-else>
+        <el-form-item label="参考讲解提纲（可选）">
+          <el-input
+            v-model="form.feynmanOutline"
+            type="textarea"
+            :rows="3"
+            placeholder="用于辅助 AI 识别讲解中的跳步与盲区"
+          />
+        </el-form-item>
+        <el-form-item label="核心要点（可选，每行一条）">
+          <el-input
+            v-model="form.feynmanKeyPointsText"
+            type="textarea"
+            :rows="3"
+            placeholder="每行一个核心概念或因果链"
+          />
+        </el-form-item>
+        <el-form-item label="最大追问轮次">
+          <el-input-number v-model="form.feynmanMaxFollowUps" :min="1" :max="5" />
+        </el-form-item>
+      </template>
+
+      <el-form-item v-if="form.mode !== 'feynman'" label="补充备注（可选）">
         <el-input v-model="form.notes" type="textarea" :rows="2" placeholder="口诀、出处或易错提醒" />
       </el-form-item>
     </el-form>

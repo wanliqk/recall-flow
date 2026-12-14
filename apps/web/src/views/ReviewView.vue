@@ -8,7 +8,9 @@ import { fetchReviewQueue, MODE_LABELS } from '@/api/decks';
 import AppShell from '@/components/AppShell.vue';
 import ClozeStudy from '@/components/review/ClozeStudy.vue';
 import ExactStudy from '@/components/review/ExactStudy.vue';
+import FeynmanStudy from '@/components/review/FeynmanStudy.vue';
 import FlashcardStudy from '@/components/review/FlashcardStudy.vue';
+import SemanticQaStudy from '@/components/review/SemanticQaStudy.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -125,7 +127,16 @@ onMounted(() => loadQueue(false));
         :card="currentCard"
         @completed="handleCardCompleted"
       />
-      <el-empty v-else description="该记忆模式将在 M3 阶段启用" />
+      <SemanticQaStudy
+        v-else-if="currentCard.mode === 'semantic_qa'"
+        :card="currentCard"
+        @completed="handleCardCompleted"
+      />
+      <FeynmanStudy
+        v-else-if="currentCard.mode === 'feynman'"
+        :card="currentCard"
+        @completed="handleCardCompleted"
+      />
     </el-card>
 
     <el-card v-else shadow="never">

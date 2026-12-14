@@ -4,6 +4,7 @@ import DeckDetailView from '@/views/DeckDetailView.vue';
 import DecksView from '@/views/DecksView.vue';
 import HistoryView from '@/views/HistoryView.vue';
 import LoginView from '@/views/LoginView.vue';
+import NoteImportView from '@/views/NoteImportView.vue';
 import ReviewView from '@/views/ReviewView.vue';
 import SetupView from '@/views/SetupView.vue';
 
@@ -45,6 +46,12 @@ export function createAppRouter(history: RouterHistory = createWebHistory()) {
         path: '/decks/:id/review',
         name: 'deck-review',
         component: ReviewView,
+        meta: { requiresAuth: true },
+      },
+      {
+        path: '/import',
+        name: 'note-import',
+        component: NoteImportView,
         meta: { requiresAuth: true },
       },
       {

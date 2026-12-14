@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  BatchCreateCardsRequestSchema,
   CardModeSchema,
   CreateCardRequestSchema,
   UpdateCardRequestSchema,
@@ -158,6 +159,70 @@ export function createCardRoutes(db: AppDatabase) {
       .get()!;
 
     return c.json({ card: serializeCardRow(row) }, 201);
+  });
+
+  router.post('/batch', async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const parsed = BatchCreateCardsRequestSchema.parse(body);
+
+    const deck = db.select().from(decks).where(eq(decks.id, parsed.deckId)).get();
+    if (!deck) {
+      throw new AppError(404, 'NOT_FOUND', '指定的卡组不存在');
+    }
+
+    const validatedItems = parsed.cards.map((item) => ({
+      ...item,
+      content: validateModeContent(item.mode, item.content),
+    }));
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const createdIds: string[] = [];
+
+    db.transaction((tx) => {
+      for (const item of validatedItems) {
+        const cardId = randomUUID();
+        createdIds.push(cardId);
+        const schedule = createInitialSchedule(cardId, now);
+
+        tx.insert(cards)
+          .values({
+            id: cardId,
+            deckId: parsed.deckId,
+            mode: item.mode,
+            title: item.title,
+            prompt: item.prompt,
+            contentJson: JSON.stringify(item.content),
+            tagsJson: JSON.stringify(item.tags),
+            suspended: false,
+            createdAt: nowMs,
+            updatedAt: nowMs,
+          })
+          .run();
+
+        tx.insert(cardSchedules).values(schedule).run();
+      }
+
+      tx.update(decks).set({ updatedAt: nowMs }).where(eq(decks.id, parsed.deckId)).run();
+    });
+
+    const createdRows = createdIds
+      .map((cardId) =>
+        db
+          .select({
+            card: cards,
+            schedule: cardSchedules,
+            deckName: decks.name,
+          })
+          .from(cards)
+          .innerJoin(cardSchedules, eq(cardSchedules.cardId, cards.id))
+          .innerJoin(decks, eq(decks.id, cards.deckId))
+          .where(eq(cards.id, cardId))
+          .get(),
+      )
+      .filter((r): r is NonNullable<typeof r> => Boolean(r));
+
+    return c.json({ items: createdRows.map(serializeCardRow) }, 201);
   });
 
   router.get('/:id', (c) => {

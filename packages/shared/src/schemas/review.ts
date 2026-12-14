@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { FeynmanSummarySchema, FeynmanTurnSchema } from './ai.js';
 import { CardModeSchema, FsrsRatingSchema, FsrsStateSchema } from './card.js';
 
 export const CardScheduleDtoSchema = z.object({
@@ -82,6 +83,23 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
   }),
+  z.object({
+    cardId: z.string().min(1),
+    mode: z.literal('semantic_qa'),
+    userAnswer: z.string().trim().min(1, '请输入你的回答后再提交').max(8000),
+    ratingOverride: FsrsRatingSchema.optional(),
+    durationMs: z.number().int().min(0).optional(),
+    hintLevelUsed: z.number().int().min(0).max(3).default(0),
+  }),
+  z.object({
+    cardId: z.string().min(1),
+    mode: z.literal('feynman'),
+    rating: FsrsRatingSchema,
+    summary: FeynmanSummarySchema,
+    turns: z.array(FeynmanTurnSchema).max(20).default([]),
+    durationMs: z.number().int().min(0).optional(),
+    hintLevelUsed: z.number().int().min(0).max(3).default(0),
+  }),
 ]);
 
 export type SubmitReviewRequest = z.infer<typeof SubmitReviewRequestSchema>;
@@ -92,11 +110,13 @@ export interface ReviewQueueResponse {
 }
 
 export interface SubmitReviewResponse {
-  reviewLogId: string;
+  recorded: boolean;
+  retryable?: boolean;
+  reviewLogId?: string;
   cardId: string;
-  mode: 'exact' | 'cloze' | 'flashcard';
+  mode: 'exact' | 'cloze' | 'flashcard' | 'semantic_qa' | 'feynman';
   passed: boolean;
-  rating: 1 | 2 | 3 | 4;
+  rating: 1 | 2 | 3 | 4 | null;
   judgeResult: unknown;
   schedule: CardScheduleDto;
 }

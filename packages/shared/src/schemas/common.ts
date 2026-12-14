@@ -10,6 +10,9 @@ export const ApiErrorCodeSchema = z.enum([
   'ALREADY_INITIALIZED',
   'NOT_INITIALIZED',
   'INVALID_CREDENTIALS',
+  'AI_UNCONFIGURED',
+  'AI_TIMEOUT',
+  'AI_UNAVAILABLE',
   'INTERNAL_ERROR',
 ]);
 

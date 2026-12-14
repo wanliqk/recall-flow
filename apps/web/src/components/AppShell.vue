@@ -11,6 +11,7 @@ const loggingOut = ref(false);
 
 const activeNav = computed(() => {
   if (route.path.startsWith('/decks')) return '/decks';
+  if (route.path.startsWith('/import')) return '/import';
   if (route.path.startsWith('/history')) return '/history';
   return '/';
 });
@@ -49,6 +50,13 @@ async function handleLogout() {
             :class="{ 'is-active': activeNav === '/decks' }"
           >
             卡组管理
+          </RouterLink>
+          <RouterLink
+            to="/import"
+            class="rf-nav-link"
+            :class="{ 'is-active': activeNav === '/import' }"
+          >
+            笔记转题
           </RouterLink>
           <RouterLink
             to="/history"

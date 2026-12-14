@@ -8,6 +8,7 @@ import type {
 import { computed, ref, watch } from 'vue';
 import { ApiClientError } from '@/api/client';
 import { submitReview } from '@/api/decks';
+import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
 
 const props = defineProps<{
@@ -22,6 +23,7 @@ const content = computed(() => props.card.content as FlashcardContent);
 
 const revealed = ref(false);
 const scratchpad = ref('');
+const hintLevelUsed = ref(0);
 const submitting = ref(false);
 const submitError = ref('');
 const startedAt = ref(Date.now());
@@ -29,6 +31,7 @@ const startedAt = ref(Date.now());
 function resetState() {
   revealed.value = false;
   scratchpad.value = '';
+  hintLevelUsed.value = 0;
   submitError.value = '';
   startedAt.value = Date.now();
 }
@@ -50,7 +53,7 @@ async function rate(rating: FsrsRating) {
       mode: 'flashcard',
       rating,
       durationMs: Date.now() - startedAt.value,
-      hintLevelUsed: 0,
+      hintLevelUsed: hintLevelUsed.value,
     });
     emit('completed', res);
   } catch (err) {
@@ -82,6 +85,12 @@ async function rate(rating: FsrsRating) {
           翻面核对
         </el-button>
       </div>
+
+      <HintPanel
+        :card-id="card.id"
+        :current-input="scratchpad"
+        @update:hint-level="hintLevelUsed = $event"
+      />
     </div>
 
     <div v-else class="rf-back-section">

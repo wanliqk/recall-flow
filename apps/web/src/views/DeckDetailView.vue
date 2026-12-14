@@ -109,6 +109,8 @@ onMounted(loadData);
         <el-option label="精确背诵" value="exact" />
         <el-option label="挖空填空" value="cloze" />
         <el-option label="闪卡" value="flashcard" />
+        <el-option label="面试问答" value="semantic_qa" />
+        <el-option label="费曼口述" value="feynman" />
       </el-select>
 
       <el-input

@@ -8,6 +8,7 @@ import type {
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ApiClientError } from '@/api/client';
 import { submitReview } from '@/api/decks';
+import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
 
 const props = defineProps<{
@@ -32,6 +33,7 @@ const timerRunning = ref(false);
 let timerId: ReturnType<typeof setInterval> | null = null;
 
 const userText = ref('');
+const hintLevelUsed = ref(0);
 const submitting = ref(false);
 const submitError = ref('');
 const result = ref<SubmitReviewResponse | null>(null);
@@ -79,6 +81,7 @@ function resetState() {
   inRecallStage.value = true;
   timerRemaining.value = timerLimitSec.value;
   userText.value = '';
+  hintLevelUsed.value = 0;
   submitError.value = '';
   result.value = null;
   startedAt.value = Date.now();
@@ -121,7 +124,7 @@ async function onSubmit() {
       mode: 'exact',
       userText: userText.value,
       durationMs: Date.now() - startedAt.value,
-      hintLevelUsed: 0,
+      hintLevelUsed: hintLevelUsed.value,
     });
     result.value = res;
   } catch (err) {
@@ -212,6 +215,13 @@ async function onSubmit() {
           提交判定
         </el-button>
       </div>
+
+      <HintPanel
+        :card-id="card.id"
+        :current-input="userText"
+        :disabled="submitting"
+        @update:hint-level="hintLevelUsed = $event"
+      />
 
       <el-alert
         v-if="submitError"

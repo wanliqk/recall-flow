@@ -9,6 +9,7 @@ import {
 import { computed, ref, watch } from 'vue';
 import { ApiClientError } from '@/api/client';
 import { submitReview } from '@/api/decks';
+import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
 
 const props = defineProps<{
@@ -25,6 +26,7 @@ const parsed = computed(() => parseClozeTemplate(content.value.template ?? ''));
 const inputMode = ref<'blanks' | 'full_text'>('blanks');
 const blankAnswers = ref<string[]>([]);
 const fullTextInput = ref('');
+const hintLevelUsed = ref(0);
 const activeBlankIndex = ref(0);
 const submitting = ref(false);
 const submitError = ref('');
@@ -37,6 +39,7 @@ function resetState() {
   inputMode.value = 'blanks';
   blankAnswers.value = parsed.value.blanks.map(() => '');
   fullTextInput.value = '';
+  hintLevelUsed.value = 0;
   activeBlankIndex.value = 0;
   submitError.value = '';
   result.value = null;
@@ -79,7 +82,7 @@ async function onSubmit() {
         ? { userAnswers: blankAnswers.value }
         : { fullTextInput: fullTextInput.value }),
       durationMs: Date.now() - startedAt.value,
-      hintLevelUsed: 0,
+      hintLevelUsed: hintLevelUsed.value,
     });
     result.value = res;
   } catch (err) {
@@ -138,6 +141,13 @@ async function onSubmit() {
           提交判定
         </el-button>
       </div>
+
+      <HintPanel
+        :card-id="card.id"
+        :current-input="inputMode === 'full_text' ? fullTextInput : blankAnswers.join(' ')"
+        :disabled="submitting"
+        @update:hint-level="hintLevelUsed = $event"
+      />
 
       <el-alert
         v-if="submitError"
