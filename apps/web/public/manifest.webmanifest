@@ -1,0 +1,19 @@
+{
+  "name": "Recall Flow — 主动回忆与间隔复习",
+  "short_name": "Recall Flow",
+  "description": "面向单用户的跨端主动回忆与 FSRS 间隔复习 PWA",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f8fb",
+  "theme_color": "#409eff",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

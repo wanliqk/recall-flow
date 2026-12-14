@@ -32,7 +32,7 @@
 
 ### M4 PWA、旧数据迁移与生产部署
 
-状态：TODO
+状态：DONE
 
 - 配置 PWA manifest、静态外壳缓存、业务 API `NetworkOnly` 与更新提示。
 - 编写 `memory-tool` SQLite 一次性无损导入脚本（原库只读保留）。

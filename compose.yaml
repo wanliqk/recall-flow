@@ -1,0 +1,43 @@
+services:
+  recall-flow:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: recall-flow
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3001
+      DATABASE_PATH: /data/recall-flow.sqlite
+      WEB_DIST_DIR: /app/apps/web/dist
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+    volumes:
+      - recall_flow_data:/data
+    expose:
+      - '3001'
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: recall-flow-caddy
+    restart: unless-stopped
+    depends_on:
+      recall-flow:
+        condition: service_healthy
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  recall_flow_data:
+  caddy_data:
+  caddy_config:

@@ -14,6 +14,8 @@
     "typecheck": "pnpm --filter @recall-flow/shared typecheck && pnpm --filter @recall-flow/server typecheck && pnpm --filter @recall-flow/web typecheck",
     "test": "pnpm --filter @recall-flow/shared test && pnpm --filter @recall-flow/server test && pnpm --filter @recall-flow/web test",
     "db:generate": "pnpm --filter @recall-flow/server db:generate",
-    "db:migrate": "pnpm --filter @recall-flow/server db:migrate"
+    "db:migrate": "pnpm --filter @recall-flow/server db:migrate",
+    "db:backup": "pnpm --filter @recall-flow/server db:backup",
+    "import:memory-tool": "pnpm --filter @recall-flow/server import:memory-tool"
   }
 }

@@ -4,6 +4,7 @@ import { createPinia } from 'pinia';
 import { createApp } from 'vue';
 import { configureApiClient } from '@/api/client';
 import App from '@/App.vue';
+import { registerPwaServiceWorker } from '@/pwa/registerSw';
 import { createAppRouter } from '@/router';
 import { useAuthStore } from '@/stores/auth';
 import '@/styles/main.css';
@@ -28,3 +29,4 @@ configureApiClient({
 });
 
 app.mount('#app');
+registerPwaServiceWorker();

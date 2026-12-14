@@ -1,0 +1,10 @@
+# Set DOMAIN in .env (e.g. DOMAIN=recall.example.com) for automatic Let's Encrypt HTTPS.
+# Defaults to localhost with Caddy's local internal CA for local HTTPS testing.
+{$DOMAIN:localhost} {
+	encode zstd gzip
+
+	reverse_proxy recall-flow:3001 {
+		# Disable response buffering so AI note-to-cards SSE streams smoothly
+		flush_interval -1
+	}
+}
