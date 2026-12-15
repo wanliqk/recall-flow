@@ -126,6 +126,85 @@ export function splitExactInput(input: string | string[]): string[] {
   return rawLines.map((line) => line.trim()).filter((line) => line.length > 0);
 }
 
+/**
+ * Splits long prose/paragraphs into working-memory-friendly semantic clauses (~12-30 chars each):
+ * - Preserves existing line breaks
+ * - Splits long lines by sentence terminators (。！？!?；;) first, then pause punctuation (，,：:)
+ * - Greedily merges overly short fragments (e.g. "另外" / "谢谢") so clauses stay natural
+ */
+export function splitTextIntoSemanticClauses(
+  input: string,
+  options?: { targetMaxChars?: number; minClauseChars?: number },
+): string[] {
+  const targetMax = Math.max(12, options?.targetMaxChars ?? 30);
+  const minChars = Math.max(4, options?.minClauseChars ?? 8);
+
+  const paragraphs = input
+    .split(/\r?\n/)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+
+  const result: string[] = [];
+
+  for (const para of paragraphs) {
+    if (para.length <= targetMax) {
+      result.push(para);
+      continue;
+    }
+
+    // 1. Split by sentence terminators while keeping punctuation attached
+    const sentences = para
+      .split(/(?<=[。！？!?；;])/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+
+    const paraClauses: string[] = [];
+
+    for (const sentence of sentences) {
+      if (sentence.length <= targetMax) {
+        paraClauses.push(sentence);
+        continue;
+      }
+
+      // 2. Split long sentence by secondary pause punctuation (commas / colons, avoiding enumeration 、)
+      const pieces = sentence
+        .split(/(?<=[，,：:])/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+
+      let buffer = '';
+      for (const piece of pieces) {
+        if (!buffer) {
+          buffer = piece;
+        } else if (buffer.length + piece.length <= targetMax || buffer.length < minChars) {
+          buffer += piece;
+        } else {
+          paraClauses.push(buffer);
+          buffer = piece;
+        }
+      }
+      if (buffer) {
+        paraClauses.push(buffer);
+      }
+    }
+
+    // 3. Merge tiny trailing/orphan fragments into adjacent clause
+    const merged: string[] = [];
+    for (const clause of paraClauses) {
+      const cleanLen = clause.replace(/[\s\p{P}\p{S}]+/gu, '').length;
+      if (merged.length > 0 && cleanLen < minChars) {
+        merged[merged.length - 1] = `${merged[merged.length - 1]}${clause}`;
+      } else {
+        merged.push(clause);
+      }
+    }
+
+    result.push(...merged);
+  }
+
+  return result;
+}
+
 export function judgeExactAnswer(
   expectedItems: string[],
   userInput: string | string[],

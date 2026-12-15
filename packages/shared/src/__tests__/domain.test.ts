@@ -5,6 +5,7 @@ import {
   judgeExactAnswer,
   normalizeExactText,
   parseClozeTemplate,
+  splitTextIntoSemanticClauses,
 } from '../index.js';
 
 describe('exact recall judge', () => {
@@ -58,6 +59,22 @@ describe('exact recall judge', () => {
       { type: 'missing', text: '继承' },
       { type: 'equal', text: '多态' },
     ]);
+  });
+
+  it('splits long Chinese/English prose into natural semantic clauses without orphan tails', () => {
+    const text = [
+      '面试官您好，我叫赵万里，之前主要从事企业级应用开发、业务流程自动化及数字化系统建设相关工作，具备从业务需求分析、系统架构设计、前后端开发到部署上线的完整项目交付能力。',
+      '目前，我希望进一步深耕 AI 应用开发方向，将自身的业务理解能力与技术开发能力相结合。谢谢。',
+    ].join('\n');
+
+    const clauses = splitTextIntoSemanticClauses(text);
+    expect(clauses.length).toBeGreaterThanOrEqual(4);
+    expect(clauses.length).toBeLessThanOrEqual(8);
+    // "谢谢。" should be merged into the preceding clause rather than standing alone
+    expect(clauses[clauses.length - 1]).toContain('谢谢');
+    expect(clauses[clauses.length - 1]!.length).toBeGreaterThan(6);
+    // No content lost after normalization
+    expect(normalizeExactText(clauses.join(''))).toBe(normalizeExactText(text));
   });
 });
 

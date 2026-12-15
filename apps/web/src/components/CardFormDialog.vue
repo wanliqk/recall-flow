@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   parseClozeTemplate,
+  splitTextIntoSemanticClauses,
   type CardDto,
   type CardMode,
   type ClozeContent,
@@ -32,6 +33,8 @@ const visible = computed({
 
 const saving = ref(false);
 const errorMessage = ref('');
+const clauseTargetChars = ref(30);
+const exactTextBeforeSplit = ref<string | null>(null);
 
 const form = reactive<{
   mode: CardMode;
@@ -64,12 +67,36 @@ const form = reactive<{
 });
 
 const clozePreview = computed(() => parseClozeTemplate(form.clozeTemplate));
+const exactLineCount = computed(() => splitLines(form.exactItemsText).length);
+
+function onSplitSemanticClauses() {
+  if (!form.exactItemsText.trim()) return;
+  const clauses = splitTextIntoSemanticClauses(form.exactItemsText, {
+    targetMaxChars: clauseTargetChars.value,
+  });
+  if (clauses.length === 0) return;
+  const nextText = clauses.join('\n');
+  if (nextText === form.exactItemsText.trim()) {
+    ElMessage.info('当前内容已经是合适的短句，无需再拆分');
+    return;
+  }
+  exactTextBeforeSplit.value = form.exactItemsText;
+  form.exactItemsText = nextText;
+  ElMessage.success(`已按意群拆分为 ${clauses.length} 条短句，可直接微调或撤销`);
+}
+
+function onUndoSplit() {
+  if (exactTextBeforeSplit.value === null) return;
+  form.exactItemsText = exactTextBeforeSplit.value;
+  exactTextBeforeSplit.value = null;
+}
 
 watch(
   () => [props.modelValue, props.editingCard] as const,
   ([open, card]) => {
     if (!open) return;
     errorMessage.value = '';
+    exactTextBeforeSplit.value = null;
     if (card) {
       form.mode = card.mode;
       form.title = card.title;
@@ -248,12 +275,41 @@ async function onSubmit() {
       </el-form-item>
 
       <template v-if="form.mode === 'exact'">
-        <el-form-item label="标准条目（每行一条）">
+        <el-form-item>
+          <template #label>
+            <div class="rf-exact-label-row">
+              <span>标准条目（每行一条 · 当前 {{ exactLineCount }} 条）</span>
+              <div class="rf-split-tools">
+                <el-select v-model="clauseTargetChars" size="small" style="width: 108px">
+                  <el-option :value="22" label="较短 ~22字" />
+                  <el-option :value="30" label="适中 ~30字" />
+                  <el-option :value="42" label="较长 ~42字" />
+                </el-select>
+                <el-button
+                  size="small"
+                  type="primary"
+                  plain
+                  :disabled="!form.exactItemsText.trim()"
+                  @click="onSplitSemanticClauses"
+                >
+                  按意群短句拆分
+                </el-button>
+                <el-button
+                  v-if="exactTextBeforeSplit !== null"
+                  size="small"
+                  text
+                  @click="onUndoSplit"
+                >
+                  撤销拆分
+                </el-button>
+              </div>
+            </div>
+          </template>
           <el-input
             v-model="form.exactItemsText"
             type="textarea"
-            :rows="5"
-            placeholder="封装&#10;继承&#10;多态"
+            :rows="7"
+            placeholder="可直接粘贴一整段文字，再点右上角「按意群短句拆分」自动按短句分行"
           />
         </el-form-item>
         <el-form-item label="顺序要求">
@@ -352,6 +408,22 @@ async function onSubmit() {
 </template>
 
 <style scoped>
+.rf-exact-label-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rf-split-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .rf-cloze-preview {
   margin-bottom: 14px;
   font-size: 13px;
