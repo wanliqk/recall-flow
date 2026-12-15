@@ -190,6 +190,11 @@ function startChunkPractice(stage: 'practice_current' | 'practice_cumulative') {
   chunkJudgeResult.value = null;
 }
 
+function retryChunkBlindRecall() {
+  chunkUserText.value = '';
+  chunkJudgeResult.value = null;
+}
+
 function checkChunkPractice() {
   chunkJudgeResult.value = judgeExactAnswer(
     chunkPracticeTargetItems.value,
@@ -363,52 +368,56 @@ function submitPassedCumulativeToFsrs() {
           <span class="rf-chunk-practice-note">本阶段仅用于本地自测练习，不计入 FSRS 错题</span>
         </div>
 
-        <div v-if="cueLevel !== 'off'" class="rf-cue-panel">
-          <div class="rf-cue-panel-head">
-            <span>{{ cueLevel === 'full' ? '关键词骨架（看着锚点展开回忆）' : '首词线索（轻度提示）' }}</span>
-            <span v-if="!hasSavedKeywords" class="rf-cue-fallback-tip">
-              未保存 AI 关键词，当前展示首字线索
-            </span>
-          </div>
-          <div class="rf-cue-rows">
-            <div v-for="row in chunkCueRows" :key="row.lineNum" class="rf-cue-row">
-              <span class="rf-cue-num">{{ row.lineNum }}.</span>
-              <el-tag
-                v-for="(kw, kIdx) in row.cues"
-                :key="kIdx"
-                size="small"
-                effect="light"
-                type="warning"
-              >
-                {{ kw }}
-              </el-tag>
+        <!-- Blind input phase: hidden once checked so user cannot copy from revealed answer -->
+        <template v-if="!chunkJudgeResult">
+          <div v-if="cueLevel !== 'off'" class="rf-cue-panel">
+            <div class="rf-cue-panel-head">
+              <span>{{ cueLevel === 'full' ? '关键词骨架（看着锚点展开回忆）' : '首词线索（轻度提示）' }}</span>
+              <span v-if="!hasSavedKeywords" class="rf-cue-fallback-tip">
+                未保存 AI 关键词，当前展示首字线索
+              </span>
+            </div>
+            <div class="rf-cue-rows">
+              <div v-for="row in chunkCueRows" :key="row.lineNum" class="rf-cue-row">
+                <span class="rf-cue-num">{{ row.lineNum }}.</span>
+                <el-tag
+                  v-for="(kw, kIdx) in row.cues"
+                  :key="kIdx"
+                  size="small"
+                  effect="light"
+                  type="warning"
+                >
+                  {{ kw }}
+                </el-tag>
+              </div>
             </div>
           </div>
-        </div>
 
-        <el-input
-          v-model="chunkUserText"
-          type="textarea"
-          :rows="Math.max(3, chunkPracticeTargetItems.length + 1)"
-          placeholder="每行输入一条，支持语音口述后微调再核对"
-        />
+          <el-input
+            v-model="chunkUserText"
+            type="textarea"
+            :rows="Math.max(3, chunkPracticeTargetItems.length + 1)"
+            placeholder="每行输入一条，支持语音口述后微调再核对"
+          />
 
-        <div class="rf-input-toolbar">
-          <SpeechInputButton @transcript="appendChunkSpeech" />
-          <div class="rf-chunk-actions">
-            <el-button size="small" @click="resetChunkPractice">看一眼原文</el-button>
-            <el-button size="small" type="primary" @click="checkChunkPractice">
-              核对本阶段
-            </el-button>
+          <div class="rf-input-toolbar">
+            <SpeechInputButton @transcript="appendChunkSpeech" />
+            <div class="rf-chunk-actions">
+              <el-button size="small" @click="resetChunkPractice">看一眼原文</el-button>
+              <el-button size="small" type="primary" @click="checkChunkPractice">
+                核对本阶段
+              </el-button>
+            </div>
           </div>
-        </div>
+        </template>
 
-        <div v-if="chunkJudgeResult" class="rf-chunk-feedback">
+        <!-- Review/diff phase: read-only feedback; must hide answer & clear input to retry -->
+        <div v-else class="rf-chunk-feedback">
           <el-alert
             :title="
               chunkJudgeResult.passed
                 ? `本阶段全部命中（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}）！`
-                : `命中 ${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}，红色底纹为漏字，删除线为多字/错字`
+                : `命中 ${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}，请先记住漏错字，再点击下方按钮隐藏答案重新盲默`
             "
             :type="chunkJudgeResult.passed ? 'success' : 'warning'"
             show-icon
@@ -448,7 +457,16 @@ function submitPassedCumulativeToFsrs() {
             </div>
           </div>
 
-          <div v-if="chunkJudgeResult.passed" class="rf-chunk-next-bar">
+          <div v-if="!chunkJudgeResult.passed" class="rf-chunk-next-bar">
+            <el-button type="primary" size="small" @click="retryChunkBlindRecall">
+              隐藏答案，清空重新盲默
+            </el-button>
+            <el-button size="small" @click="resetChunkPractice">
+              回到本组原文再背一遍
+            </el-button>
+          </div>
+
+          <div v-else class="rf-chunk-next-bar">
             <el-button
               v-if="chunkStage === 'practice_current' && chunkIndex > 0"
               type="success"
