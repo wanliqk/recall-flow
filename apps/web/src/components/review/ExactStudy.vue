@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import type {
-  CardDto,
-  ExactContent,
-  ExactJudgeResult,
-  SubmitReviewResponse,
+import {
+  judgeExactAnswer,
+  type CardDto,
+  type ExactContent,
+  type ExactJudgeResult,
+  type SubmitReviewResponse,
 } from '@recall-flow/shared';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ApiClientError } from '@/api/client';
@@ -22,9 +23,14 @@ const emit = defineEmits<{
 const content = computed(() => props.card.content as ExactContent);
 
 type StudyPhase = 'direct' | 'chunked' | 'timed';
+type ChunkStage = 'preview' | 'practice_current' | 'practice_cumulative';
+
 const studyMode = ref<StudyPhase>('direct');
 const chunkSize = ref(2);
 const chunkIndex = ref(0);
+const chunkStage = ref<ChunkStage>('preview');
+const chunkUserText = ref('');
+const chunkJudgeResult = ref<ExactJudgeResult | null>(null);
 const inRecallStage = ref(true);
 
 const timerLimitSec = ref(60);
@@ -49,7 +55,34 @@ const chunks = computed(() => {
   return out;
 });
 
-const judgeResult = computed(() => (result.value?.judgeResult as ExactJudgeResult | undefined) ?? null);
+const currentChunkStartIndex = computed(() => chunkIndex.value * Math.max(1, chunkSize.value));
+
+const cumulativeEndCount = computed(() =>
+  Math.min(content.value.items.length, (chunkIndex.value + 1) * Math.max(1, chunkSize.value)),
+);
+
+const chunkPracticeTargetItems = computed(() => {
+  if (chunkStage.value === 'practice_cumulative') {
+    return content.value.items.slice(0, cumulativeEndCount.value);
+  }
+  return chunks.value[chunkIndex.value] ?? [];
+});
+
+const isCoveringAllItems = computed(
+  () => chunkPracticeTargetItems.value.length === content.value.items.length,
+);
+
+const judgeResult = computed(
+  () => (result.value?.judgeResult as ExactJudgeResult | undefined) ?? null,
+);
+
+function pickDefaultChunkSize(): number {
+  const items = content.value.items ?? [];
+  if (items.length === 0) return 1;
+  const avgLen = items.reduce((sum, s) => sum + s.length, 0) / items.length;
+  // Long paragraphs default to 1 line per chunk so working memory isn't overloaded
+  return avgLen >= 30 ? 1 : 2;
+}
 
 function clearTimer() {
   if (timerId !== null) {
@@ -74,10 +107,18 @@ function startTimedRecall() {
   }, 1000);
 }
 
+function resetChunkPractice() {
+  chunkStage.value = 'preview';
+  chunkUserText.value = '';
+  chunkJudgeResult.value = null;
+}
+
 function resetState() {
   clearTimer();
   studyMode.value = 'direct';
+  chunkSize.value = pickDefaultChunkSize();
   chunkIndex.value = 0;
+  resetChunkPractice();
   inRecallStage.value = true;
   timerRemaining.value = timerLimitSec.value;
   userText.value = '';
@@ -93,6 +134,7 @@ watch(studyMode, (mode) => {
   clearTimer();
   if (mode === 'chunked') {
     chunkIndex.value = 0;
+    resetChunkPractice();
     inRecallStage.value = false;
   } else if (mode === 'timed') {
     timerRemaining.value = timerLimitSec.value;
@@ -104,14 +146,59 @@ watch(studyMode, (mode) => {
 
 onBeforeUnmount(clearTimer);
 
+function onChunkSizeChange() {
+  chunkIndex.value = 0;
+  resetChunkPractice();
+}
+
+function startChunkPractice(stage: 'practice_current' | 'practice_cumulative') {
+  chunkStage.value = stage;
+  chunkUserText.value = '';
+  chunkJudgeResult.value = null;
+}
+
+function checkChunkPractice() {
+  chunkJudgeResult.value = judgeExactAnswer(
+    chunkPracticeTargetItems.value,
+    chunkUserText.value,
+    content.value.ordered,
+  );
+}
+
+function goToNextChunk() {
+  if (chunkIndex.value < chunks.value.length - 1) {
+    chunkIndex.value += 1;
+    resetChunkPractice();
+  }
+}
+
+function goToPrevChunk() {
+  if (chunkIndex.value > 0) {
+    chunkIndex.value -= 1;
+    resetChunkPractice();
+  }
+}
+
+function enterFullOfficialRecall() {
+  inRecallStage.value = true;
+  userText.value = '';
+  submitError.value = '';
+}
+
 function appendSpeech(text: string) {
   const trimmed = text.trim();
   if (!trimmed) return;
   userText.value = userText.value ? `${userText.value}\n${trimmed}` : trimmed;
 }
 
-async function onSubmit() {
-  if (!userText.value.trim()) {
+function appendChunkSpeech(text: string) {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  chunkUserText.value = chunkUserText.value ? `${chunkUserText.value}\n${trimmed}` : trimmed;
+}
+
+async function submitTextToServer(textToSubmit: string) {
+  if (!textToSubmit.trim()) {
     submitError.value = '请输入你的回忆内容后再提交';
     return;
   }
@@ -122,7 +209,7 @@ async function onSubmit() {
     const res = await submitReview({
       cardId: props.card.id,
       mode: 'exact',
-      userText: userText.value,
+      userText: textToSubmit,
       durationMs: Date.now() - startedAt.value,
       hintLevelUsed: hintLevelUsed.value,
     });
@@ -134,6 +221,16 @@ async function onSubmit() {
     submitting.value = false;
   }
 }
+
+function onSubmit() {
+  void submitTextToServer(userText.value);
+}
+
+function submitPassedCumulativeToFsrs() {
+  userText.value = chunkUserText.value;
+  inRecallStage.value = true;
+  void submitTextToServer(chunkUserText.value);
+}
 </script>
 
 <template>
@@ -143,7 +240,7 @@ async function onSubmit() {
     <div class="rf-submode-bar">
       <el-radio-group v-model="studyMode" size="small" :disabled="Boolean(result)">
         <el-radio-button value="direct">直接回忆</el-radio-button>
-        <el-radio-button value="chunked">分组记忆</el-radio-button>
+        <el-radio-button value="chunked">分组滚雪球</el-radio-button>
         <el-radio-button value="timed">限时回忆</el-radio-button>
       </el-radio-group>
 
@@ -152,33 +249,177 @@ async function onSubmit() {
       </el-tag>
     </div>
 
-    <!-- Chunked memorization preview -->
+    <!-- Chunked snowball memorization -->
     <div v-if="studyMode === 'chunked' && !inRecallStage && !result" class="rf-chunk-box">
       <div class="rf-chunk-head">
-        <span>第 {{ chunkIndex + 1 }} / {{ chunks.length }} 组（先默记本组，再开始回忆）</span>
-        <el-select v-model="chunkSize" size="small" style="width: 110px" @change="chunkIndex = 0">
+        <span>
+          第 {{ chunkIndex + 1 }} / {{ chunks.length }} 组（第
+          {{ currentChunkStartIndex + 1 }}–{{ cumulativeEndCount }} 条）
+        </span>
+        <el-select
+          v-model="chunkSize"
+          size="small"
+          style="width: 112px"
+          @change="onChunkSizeChange"
+        >
+          <el-option :value="1" label="每组 1 条" />
           <el-option :value="2" label="每组 2 条" />
           <el-option :value="3" label="每组 3 条" />
           <el-option :value="4" label="每组 4 条" />
         </el-select>
       </div>
-      <ol class="rf-chunk-list">
-        <li v-for="(item, idx) in chunks[chunkIndex]" :key="idx">{{ item }}</li>
-      </ol>
-      <div class="rf-chunk-actions">
-        <el-button size="small" :disabled="chunkIndex === 0" @click="chunkIndex--">上一组</el-button>
-        <el-button
-          v-if="chunkIndex < chunks.length - 1"
-          size="small"
-          type="primary"
-          @click="chunkIndex++"
-        >
-          下一组
-        </el-button>
-        <el-button v-else size="small" type="success" @click="inRecallStage = true">
-          开始整段回忆
-        </el-button>
-      </div>
+
+      <!-- Stage 1: Preview current chunk -->
+      <template v-if="chunkStage === 'preview'">
+        <ol class="rf-chunk-list" :start="currentChunkStartIndex + 1">
+          <li v-for="(item, idx) in chunks[chunkIndex]" :key="idx">{{ item }}</li>
+        </ol>
+        <div class="rf-chunk-actions">
+          <el-button size="small" :disabled="chunkIndex === 0" @click="goToPrevChunk">
+            上一组
+          </el-button>
+          <el-button
+            size="small"
+            type="primary"
+            @click="startChunkPractice('practice_current')"
+          >
+            先默写本组（{{ (chunks[chunkIndex] ?? []).length }} 条）
+          </el-button>
+          <el-button
+            v-if="chunkIndex > 0"
+            size="small"
+            type="success"
+            plain
+            @click="startChunkPractice('practice_cumulative')"
+          >
+            累计默写第 1–{{ cumulativeEndCount }} 条
+          </el-button>
+          <el-button
+            v-if="chunkIndex < chunks.length - 1"
+            size="small"
+            text
+            @click="goToNextChunk"
+          >
+            跳过看下一组
+          </el-button>
+          <el-button size="small" text type="primary" @click="enterFullOfficialRecall">
+            直接全文考核
+          </el-button>
+        </div>
+      </template>
+
+      <!-- Stage 2: Practice current chunk OR cumulative 1..N -->
+      <template v-else>
+        <div class="rf-chunk-practice-tip">
+          <el-tag size="small" :type="chunkStage === 'practice_cumulative' ? 'success' : 'primary'">
+            {{
+              chunkStage === 'practice_cumulative'
+                ? `滚雪球累计默写：第 1–${cumulativeEndCount} 条`
+                : `本组默写：第 ${currentChunkStartIndex + 1}–${cumulativeEndCount} 条`
+            }}
+          </el-tag>
+          <span class="rf-chunk-practice-note">本阶段仅用于本地自测练习，不计入 FSRS 错题</span>
+        </div>
+
+        <el-input
+          v-model="chunkUserText"
+          type="textarea"
+          :rows="Math.max(3, chunkPracticeTargetItems.length + 1)"
+          placeholder="每行输入一条，支持语音口述后微调再核对"
+        />
+
+        <div class="rf-input-toolbar">
+          <SpeechInputButton @transcript="appendChunkSpeech" />
+          <div class="rf-chunk-actions">
+            <el-button size="small" @click="resetChunkPractice">看一眼原文</el-button>
+            <el-button size="small" type="primary" @click="checkChunkPractice">
+              核对本阶段
+            </el-button>
+          </div>
+        </div>
+
+        <div v-if="chunkJudgeResult" class="rf-chunk-feedback">
+          <el-alert
+            :title="
+              chunkJudgeResult.passed
+                ? `本阶段全部命中（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}）！`
+                : `命中 ${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}，红色底纹为漏字，删除线为多字/错字`
+            "
+            :type="chunkJudgeResult.passed ? 'success' : 'warning'"
+            show-icon
+            :closable="false"
+            style="margin-bottom: 10px"
+          />
+
+          <div class="rf-diff-list">
+            <div
+              v-for="item in chunkJudgeResult.itemResults"
+              :key="item.index"
+              class="rf-diff-item"
+              :class="item.matched ? 'is-ok' : 'is-miss'"
+            >
+              <span class="rf-diff-idx">
+                {{
+                  (chunkStage === 'practice_current' ? currentChunkStartIndex : 0) + item.index + 1
+                }}.
+              </span>
+              <div class="rf-diff-body">
+                <div><strong>标准：</strong>{{ item.expected }}</div>
+                <div v-if="!item.matched && item.diff && item.diff.length > 0" class="rf-char-diff">
+                  <strong>差异：</strong>
+                  <span
+                    v-for="(tok, tIdx) in item.diff"
+                    :key="tIdx"
+                    :class="`rf-tok-${tok.type}`"
+                  >{{ tok.text }}</span>
+                </div>
+                <div v-else-if="!item.matched" class="rf-diff-actual">
+                  <strong>作答：</strong>{{ item.actual ?? '（缺失）' }}
+                </div>
+              </div>
+              <el-tag :type="item.matched ? 'success' : 'danger'" size="small">
+                {{ item.matched ? '正确' : '未命中' }}
+              </el-tag>
+            </div>
+          </div>
+
+          <div v-if="chunkJudgeResult.passed" class="rf-chunk-next-bar">
+            <el-button
+              v-if="chunkStage === 'practice_current' && chunkIndex > 0"
+              type="success"
+              size="small"
+              @click="startChunkPractice('practice_cumulative')"
+            >
+              继续滚雪球：累计默写第 1–{{ cumulativeEndCount }} 条
+            </el-button>
+            <el-button
+              v-if="chunkIndex < chunks.length - 1"
+              type="primary"
+              size="small"
+              @click="goToNextChunk"
+            >
+              进入下一组（第 {{ chunkIndex + 2 }}/{{ chunks.length }} 组）→
+            </el-button>
+            <el-button
+              v-if="isCoveringAllItems"
+              type="success"
+              size="small"
+              :loading="submitting"
+              @click="submitPassedCumulativeToFsrs"
+            >
+              全文已过关，直接提交更新 FSRS 排期
+            </el-button>
+            <el-button
+              v-else-if="chunkIndex === chunks.length - 1"
+              type="primary"
+              size="small"
+              @click="enterFullOfficialRecall"
+            >
+              进入全文正式考核 →
+            </el-button>
+          </div>
+        </div>
+      </template>
     </div>
 
     <!-- Timed recall setup -->
@@ -192,7 +433,7 @@ async function onSubmit() {
       <el-button type="primary" size="small" @click="startTimedRecall">开始计时作答</el-button>
     </div>
 
-    <!-- Recall input area -->
+    <!-- Official full recall input area -->
     <div v-if="inRecallStage && !result" class="rf-input-area">
       <div v-if="studyMode === 'timed'" class="rf-timer-banner">
         <el-tag :type="timerRemaining <= 10 ? 'danger' : 'warning'" size="small">
@@ -233,13 +474,13 @@ async function onSubmit() {
       />
     </div>
 
-    <!-- Judge result -->
+    <!-- Official Judge result -->
     <div v-if="result && judgeResult" class="rf-result-box">
       <el-alert
         :title="
           result.passed
             ? `全部命中（${judgeResult.matchedCount}/${judgeResult.totalCount}），排期已推进！`
-            : `命中 ${judgeResult.matchedCount}/${judgeResult.totalCount}，已标记为重来 (Again)`
+            : `命中 ${judgeResult.matchedCount}/${judgeResult.totalCount}，已标记为重来 (Again)（红色底纹=漏字，删除线=多字/错字）`
         "
         :type="result.passed ? 'success' : 'error'"
         show-icon
@@ -257,7 +498,15 @@ async function onSubmit() {
           <span class="rf-diff-idx">{{ item.index + 1 }}.</span>
           <div class="rf-diff-body">
             <div><strong>标准：</strong>{{ item.expected }}</div>
-            <div v-if="!item.matched" class="rf-diff-actual">
+            <div v-if="!item.matched && item.diff && item.diff.length > 0" class="rf-char-diff">
+              <strong>差异：</strong>
+              <span
+                v-for="(tok, tIdx) in item.diff"
+                :key="tIdx"
+                :class="`rf-tok-${tok.type}`"
+              >{{ tok.text }}</span>
+            </div>
+            <div v-else-if="!item.matched" class="rf-diff-actual">
               <strong>作答：</strong>{{ item.actual ?? '（缺失）' }}
             </div>
           </div>
@@ -319,16 +568,42 @@ async function onSubmit() {
 }
 
 .rf-chunk-list {
-  margin: 0 0 12px;
-  padding-left: 20px;
-  line-height: 1.8;
+  margin: 0 0 14px;
+  padding-left: 22px;
+  line-height: 1.9;
+  font-size: 15px;
+}
+
+.rf-chunk-practice-tip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.rf-chunk-practice-note {
+  font-size: 12px;
+  color: var(--rf-text-muted);
+}
+
+.rf-chunk-feedback {
+  margin-top: 12px;
+}
+
+.rf-chunk-next-bar {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .rf-chunk-actions,
 .rf-timed-setup {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -382,11 +657,38 @@ async function onSubmit() {
 
 .rf-diff-body {
   flex: 1;
+  line-height: 1.7;
 }
 
 .rf-diff-actual {
   color: #dc2626;
   margin-top: 2px;
+}
+
+.rf-char-diff {
+  margin-top: 4px;
+  word-break: break-all;
+}
+
+.rf-tok-equal {
+  color: #166534;
+}
+
+.rf-tok-missing {
+  background: #fecaca;
+  color: #991b1b;
+  font-weight: 600;
+  padding: 0 2px;
+  border-radius: 3px;
+  text-decoration: underline;
+}
+
+.rf-tok-extra {
+  background: #fed7aa;
+  color: #9a3412;
+  padding: 0 2px;
+  border-radius: 3px;
+  text-decoration: line-through;
 }
 
 .rf-extra-items,

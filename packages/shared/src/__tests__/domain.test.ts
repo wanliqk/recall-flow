@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeExactLineDiff,
   judgeClozeAnswer,
   judgeExactAnswer,
   normalizeExactText,
@@ -40,6 +41,23 @@ describe('exact recall judge', () => {
     const missingOne = judgeExactAnswer(expected, 'TCP\nUDP', false);
     expect(missingOne.passed).toBe(false);
     expect(missingOne.matchedCount).toBe(2);
+  });
+
+  it('computes character-level diff for missed and extra characters on mismatched lines', () => {
+    const diff = computeExactLineDiff(
+      '具备从业务需求分析到部署上线的能力',
+      '具备从需求分析到上线部署的能力',
+    );
+    expect(diff.some((t) => t.type === 'missing' && t.text.includes('业务'))).toBe(true);
+    expect(diff.some((t) => t.type === 'equal' && t.text.includes('需求分析'))).toBe(true);
+
+    const judged = judgeExactAnswer(['封装继承多态'], '封装多态', true);
+    expect(judged.passed).toBe(false);
+    expect(judged.itemResults[0]?.diff).toEqual([
+      { type: 'equal', text: '封装' },
+      { type: 'missing', text: '继承' },
+      { type: 'equal', text: '多态' },
+    ]);
   });
 });
 
