@@ -31,6 +31,7 @@ export type FsrsState = z.infer<typeof FsrsStateSchema>;
 export const ExactContentSchema = z.object({
   items: z.array(z.string().min(1)).min(1),
   ordered: z.boolean().default(true),
+  keywords: z.array(z.array(z.string().trim().min(1))).optional(),
   notes: z.string().optional(),
 });
 

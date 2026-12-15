@@ -23,8 +23,15 @@ describe('shared schemas', () => {
 
   it('validates card modes and mode-specific content payloads', () => {
     expect(CardModeSchema.parse('exact')).toBe('exact');
-    const exact = parseCardContent('exact', { items: ['第一条', '第二条'] });
-    expect(exact).toEqual({ items: ['第一条', '第二条'], ordered: true });
+    const exact = parseCardContent('exact', {
+      items: ['第一条', '第二条'],
+      keywords: [['第一'], ['第二']],
+    });
+    expect(exact).toEqual({
+      items: ['第一条', '第二条'],
+      ordered: true,
+      keywords: [['第一'], ['第二']],
+    });
 
     const feynman = parseCardContent('feynman', { keyPoints: ['核心概念'] });
     expect(feynman).toEqual({ keyPoints: ['核心概念'], maxFollowUps: 3 });

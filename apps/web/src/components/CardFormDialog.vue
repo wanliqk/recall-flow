@@ -12,6 +12,7 @@ import {
 } from '@recall-flow/shared';
 import { ElMessage } from 'element-plus';
 import { computed, reactive, ref, watch } from 'vue';
+import { extractExactKeywords } from '@/api/ai';
 import { ApiClientError } from '@/api/client';
 import { createCard, updateCard } from '@/api/decks';
 
@@ -32,6 +33,7 @@ const visible = computed({
 });
 
 const saving = ref(false);
+const extractingKeywords = ref(false);
 const errorMessage = ref('');
 const clauseTargetChars = ref(30);
 const exactTextBeforeSplit = ref<string | null>(null);
@@ -41,6 +43,7 @@ const form = reactive<{
   title: string;
   prompt: string;
   exactItemsText: string;
+  exactKeywordsText: string;
   exactOrdered: boolean;
   clozeTemplate: string;
   flashcardBack: string;
@@ -55,6 +58,7 @@ const form = reactive<{
   title: '',
   prompt: '',
   exactItemsText: '',
+  exactKeywordsText: '',
   exactOrdered: true,
   clozeTemplate: '',
   flashcardBack: '',
@@ -85,6 +89,40 @@ function onSplitSemanticClauses() {
   ElMessage.success(`已按意群拆分为 ${clauses.length} 条短句，可直接微调或撤销`);
 }
 
+function parseKeywordsText(text: string): string[][] {
+  return text
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .split(/[·、,，/|]+/)
+        .map((k) => k.trim())
+        .filter(Boolean),
+    );
+}
+
+async function onExtractKeywords() {
+  const items = splitLines(form.exactItemsText);
+  if (items.length === 0) {
+    ElMessage.warning('请先填写标准条目');
+    return;
+  }
+  extractingKeywords.value = true;
+  errorMessage.value = '';
+  try {
+    const res = await extractExactKeywords({
+      items,
+      prompt: form.prompt.trim() || undefined,
+    });
+    form.exactKeywordsText = res.keywords.map((row) => row.join(' · ')).join('\n');
+    ElMessage.success(`已为 ${res.keywords.length} 条内容提取关键词锚点，可自由微调`);
+  } catch (err) {
+    errorMessage.value =
+      err instanceof ApiClientError ? err.message : 'AI 提取关键词失败，你也可以手动输入';
+  } finally {
+    extractingKeywords.value = false;
+  }
+}
+
 function onUndoSplit() {
   if (exactTextBeforeSplit.value === null) return;
   form.exactItemsText = exactTextBeforeSplit.value;
@@ -104,6 +142,7 @@ watch(
       if (card.mode === 'exact') {
         const c = card.content as ExactContent;
         form.exactItemsText = (c.items ?? []).join('\n');
+        form.exactKeywordsText = (c.keywords ?? []).map((row) => row.join(' · ')).join('\n');
         form.exactOrdered = c.ordered ?? true;
         form.notes = c.notes ?? '';
       } else if (card.mode === 'cloze') {
@@ -131,6 +170,7 @@ watch(
       form.title = '';
       form.prompt = '';
       form.exactItemsText = '';
+      form.exactKeywordsText = '';
       form.exactOrdered = true;
       form.clozeTemplate = '';
       form.flashcardBack = '';
@@ -167,9 +207,17 @@ async function onSubmit() {
       errorMessage.value = '精确背诵至少需要填写一条内容（每行一条）';
       return;
     }
+    const rawKwRows = form.exactKeywordsText.trim()
+      ? parseKeywordsText(form.exactKeywordsText)
+      : [];
+    const hasKeywords = rawKwRows.some((r) => r.length > 0);
+    const alignedKeywords = hasKeywords
+      ? items.map((_, idx) => rawKwRows[idx] ?? [])
+      : undefined;
     content = {
       items,
       ordered: form.exactOrdered,
+      ...(alignedKeywords ? { keywords: alignedKeywords } : {}),
       ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
     };
   } else if (form.mode === 'cloze') {
@@ -310,6 +358,29 @@ async function onSubmit() {
             type="textarea"
             :rows="7"
             placeholder="可直接粘贴一整段文字，再点右上角「按意群短句拆分」自动按短句分行"
+          />
+        </el-form-item>
+        <el-form-item>
+          <template #label>
+            <div class="rf-exact-label-row">
+              <span>关键词锚点（可选，每行对应上方一条，用 · 或 、 分隔）</span>
+              <el-button
+                size="small"
+                type="success"
+                plain
+                :loading="extractingKeywords"
+                :disabled="!form.exactItemsText.trim()"
+                @click="onExtractKeywords"
+              >
+                AI 提取关键词
+              </el-button>
+            </div>
+          </template>
+          <el-input
+            v-model="form.exactKeywordsText"
+            type="textarea"
+            :rows="4"
+            placeholder="例如：&#10;赵万里 · 自我介绍&#10;企业级 · 自动化 · 数字化"
           />
         </el-form-item>
         <el-form-item label="顺序要求">

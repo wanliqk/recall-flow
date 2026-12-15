@@ -47,6 +47,10 @@ const DraftsEnvelopeSchema = z.object({
   cards: z.array(z.unknown()),
 });
 
+const KeywordsEnvelopeSchema = z.object({
+  keywords: z.array(z.array(z.string())),
+});
+
 export function extractJsonFromText(raw: string): unknown {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -138,6 +142,44 @@ export class AiGateway {
       hint: hintText,
       ratingCapNote: getHintRatingCapNote(level),
     };
+  }
+
+  async extractKeywords(items: string[], prompt?: string): Promise<string[][]> {
+    const scenarioCfg = this.config.hint;
+    const raw = await this.transport.complete(scenarioCfg, {
+      temperature: 0.2,
+      jsonMode: true,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            '你是记忆锚点提取专家。给定按行拆分的待背诵文本，请为每一行提取 1 到 4 个高区分度的「关键词锚点」（核心名词、动词、技术词、数字），用于看关键词展开回忆。',
+            '要求：',
+            '1. 严格返回 JSON：{"keywords": [["词1","词2"], ["词3","词4"], ...]}',
+            '2. keywords 数组长度必须与输入 items 长度完全一致，逐行一一对应。',
+            '3. 每个关键词尽量简短（2-8字），不要照抄整句，不要包含无意义虚词。',
+          ].join('\n'),
+        },
+        {
+          role: 'user',
+          content: JSON.stringify({
+            prompt: prompt ?? '',
+            items,
+          }),
+        },
+      ],
+    });
+
+    const parsed = KeywordsEnvelopeSchema.parse(extractJsonFromText(raw));
+    // Guarantee 1-to-1 alignment with items length
+    return items.map((item, idx) => {
+      const row = parsed.keywords[idx] ?? [];
+      const cleaned = row
+        .map((k) => k.trim())
+        .filter((k) => k.length > 0)
+        .slice(0, 5);
+      return cleaned.length > 0 ? cleaned : [item.slice(0, Math.min(4, item.length))];
+    });
   }
 
   async judgeSemanticAnswer(

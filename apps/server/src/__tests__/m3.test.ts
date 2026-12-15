@@ -182,6 +182,14 @@ describe('M3 AI gateway, 3-level hints, semantic QA, Feynman, and note-to-cards 
     const mockTransport: AiTransport = {
       async complete(_cfg, options) {
         const sys = options.messages[0]?.content ?? '';
+        if (sys.includes('记忆锚点提取专家')) {
+          return JSON.stringify({
+            keywords: [
+              ['赵万里', '企业级', '全流程交付'],
+              ['Python', 'Vue 3', 'Docker'],
+            ],
+          });
+        }
         if (sys.includes('渐进式卡壳提示')) {
           const req = JSON.parse(options.messages[1]?.content ?? '{}');
           return JSON.stringify({ hint: `第 ${req.level} 级提示内容` });
@@ -229,6 +237,21 @@ describe('M3 AI gateway, 3-level hints, semantic QA, Feynman, and note-to-cards 
       expect(hintBody.level).toBe(level);
       expect(hintBody.hint).toContain(`第 ${level} 级提示`);
     }
+
+    // 1b. AI keyword anchor extraction for exact recall
+    const kwRes = await app.request('/api/ai/extract-keywords', {
+      method: 'POST',
+      headers: headers(true),
+      body: JSON.stringify({
+        items: ['我叫赵万里，从事企业级应用开发', '主要使用 Python 和 Vue 3'],
+      }),
+    });
+    expect(kwRes.status).toBe(200);
+    const kwBody = await kwRes.json();
+    expect(kwBody.keywords).toEqual([
+      ['赵万里', '企业级', '全流程交付'],
+      ['Python', 'Vue 3', 'Docker'],
+    ]);
 
     // 2. AI timeout -> unverifiable, NOT recorded
     nextJudgeResponse = 'TIMEOUT';

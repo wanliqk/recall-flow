@@ -3,6 +3,8 @@ import type {
   BatchCreateCardsRequest,
   CardDraft,
   CardDto,
+  ExtractKeywordsRequest,
+  ExtractKeywordsResponse,
   FeynmanTurnRequest,
   FeynmanTurnResponse,
   HintRequest,
@@ -17,6 +19,13 @@ export function fetchAiStatus() {
 
 export function requestCardHint(payload: HintRequest) {
   return apiRequest<HintResponse>('/api/ai/hint', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function extractExactKeywords(payload: ExtractKeywordsRequest) {
+  return apiRequest<ExtractKeywordsResponse>('/api/ai/extract-keywords', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

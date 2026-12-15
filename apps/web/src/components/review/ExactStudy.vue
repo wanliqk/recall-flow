@@ -24,8 +24,10 @@ const content = computed(() => props.card.content as ExactContent);
 
 type StudyPhase = 'direct' | 'chunked' | 'timed';
 type ChunkStage = 'preview' | 'practice_current' | 'practice_cumulative';
+type CueLevel = 'off' | 'first' | 'full';
 
 const studyMode = ref<StudyPhase>('direct');
+const cueLevel = ref<CueLevel>('off');
 const chunkSize = ref(2);
 const chunkIndex = ref(0);
 const chunkStage = ref<ChunkStage>('preview');
@@ -76,6 +78,36 @@ const judgeResult = computed(
   () => (result.value?.judgeResult as ExactJudgeResult | undefined) ?? null,
 );
 
+const hasSavedKeywords = computed(() =>
+  Boolean(content.value.keywords?.some((row) => row.length > 0)),
+);
+
+const effectiveHintLevel = computed(() => {
+  const cueHint = cueLevel.value === 'full' ? 2 : cueLevel.value === 'first' ? 1 : 0;
+  return Math.max(hintLevelUsed.value, cueHint);
+});
+
+function buildCueRows(startIdx: number, itemsSlice: string[]) {
+  return itemsSlice.map((item, offset) => {
+    const absIndex = startIdx + offset;
+    const saved = content.value.keywords?.[absIndex] ?? [];
+    if (saved.length > 0) {
+      const cues = cueLevel.value === 'first' ? saved.slice(0, 1) : saved;
+      return { lineNum: absIndex + 1, cues, fallback: false };
+    }
+    const clean = item.trim();
+    const fallbackCue = clean.slice(0, Math.min(3, clean.length)) + (clean.length > 3 ? '…' : '');
+    return { lineNum: absIndex + 1, cues: [fallbackCue], fallback: true };
+  });
+}
+
+const fullCueRows = computed(() => buildCueRows(0, content.value.items ?? []));
+
+const chunkCueRows = computed(() => {
+  const start = chunkStage.value === 'practice_current' ? currentChunkStartIndex.value : 0;
+  return buildCueRows(start, chunkPracticeTargetItems.value);
+});
+
 function pickDefaultChunkSize(): number {
   const items = content.value.items ?? [];
   if (items.length === 0) return 1;
@@ -116,6 +148,7 @@ function resetChunkPractice() {
 function resetState() {
   clearTimer();
   studyMode.value = 'direct';
+  cueLevel.value = 'off';
   chunkSize.value = pickDefaultChunkSize();
   chunkIndex.value = 0;
   resetChunkPractice();
@@ -211,7 +244,7 @@ async function submitTextToServer(textToSubmit: string) {
       mode: 'exact',
       userText: textToSubmit,
       durationMs: Date.now() - startedAt.value,
-      hintLevelUsed: hintLevelUsed.value,
+      hintLevelUsed: effectiveHintLevel.value,
     });
     result.value = res;
   } catch (err) {
@@ -243,6 +276,15 @@ function submitPassedCumulativeToFsrs() {
         <el-radio-button value="chunked">分组滚雪球</el-radio-button>
         <el-radio-button value="timed">限时回忆</el-radio-button>
       </el-radio-group>
+
+      <div class="rf-cue-toggle-wrap">
+        <span class="rf-cue-label">关键词辅助：</span>
+        <el-radio-group v-model="cueLevel" size="small" :disabled="Boolean(result)">
+          <el-radio-button value="off">关闭</el-radio-button>
+          <el-radio-button value="first">首词线索</el-radio-button>
+          <el-radio-button value="full">完整骨架</el-radio-button>
+        </el-radio-group>
+      </div>
 
       <el-tag size="small" type="info" effect="plain">
         共 {{ content.items.length }} 条 · {{ content.ordered ? '严格顺序' : '不限顺序' }}
@@ -319,6 +361,29 @@ function submitPassedCumulativeToFsrs() {
             }}
           </el-tag>
           <span class="rf-chunk-practice-note">本阶段仅用于本地自测练习，不计入 FSRS 错题</span>
+        </div>
+
+        <div v-if="cueLevel !== 'off'" class="rf-cue-panel">
+          <div class="rf-cue-panel-head">
+            <span>{{ cueLevel === 'full' ? '关键词骨架（看着锚点展开回忆）' : '首词线索（轻度提示）' }}</span>
+            <span v-if="!hasSavedKeywords" class="rf-cue-fallback-tip">
+              未保存 AI 关键词，当前展示首字线索
+            </span>
+          </div>
+          <div class="rf-cue-rows">
+            <div v-for="row in chunkCueRows" :key="row.lineNum" class="rf-cue-row">
+              <span class="rf-cue-num">{{ row.lineNum }}.</span>
+              <el-tag
+                v-for="(kw, kIdx) in row.cues"
+                :key="kIdx"
+                size="small"
+                effect="light"
+                type="warning"
+              >
+                {{ kw }}
+              </el-tag>
+            </div>
+          </div>
         </div>
 
         <el-input
@@ -442,6 +507,35 @@ function submitPassedCumulativeToFsrs() {
         <span v-if="timerRemaining === 0" class="rf-timer-done">时间到，请提交核对！</span>
       </div>
 
+      <div v-if="cueLevel !== 'off'" class="rf-cue-panel">
+        <div class="rf-cue-panel-head">
+          <span>
+            {{
+              cueLevel === 'full'
+                ? '关键词骨架（使用完整骨架提交，通过后最高计为 Hard）'
+                : '首词线索（使用首词线索提交，通过后最高计为 Good）'
+            }}
+          </span>
+          <span v-if="!hasSavedKeywords" class="rf-cue-fallback-tip">
+            可在编辑卡片时点击「AI 提取关键词」生成更精准锚点
+          </span>
+        </div>
+        <div class="rf-cue-rows">
+          <div v-for="row in fullCueRows" :key="row.lineNum" class="rf-cue-row">
+            <span class="rf-cue-num">{{ row.lineNum }}.</span>
+            <el-tag
+              v-for="(kw, kIdx) in row.cues"
+              :key="kIdx"
+              size="small"
+              effect="light"
+              type="warning"
+            >
+              {{ kw }}
+            </el-tag>
+          </div>
+        </div>
+      </div>
+
       <el-input
         v-model="userText"
         type="textarea"
@@ -546,6 +640,63 @@ function submitPassedCumulativeToFsrs() {
   gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 14px;
+}
+
+.rf-cue-toggle-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rf-cue-label {
+  font-size: 13px;
+  color: var(--rf-text-muted);
+}
+
+.rf-cue-panel {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+}
+
+.rf-cue-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: #92400e;
+  margin-bottom: 8px;
+}
+
+.rf-cue-fallback-tip {
+  font-weight: 400;
+  color: #b45309;
+}
+
+.rf-cue-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rf-cue-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.rf-cue-num {
+  color: #92400e;
+  font-weight: 600;
+  min-width: 22px;
 }
 
 .rf-chunk-box,

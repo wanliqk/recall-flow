@@ -1,4 +1,5 @@
 import {
+  ExtractKeywordsRequestSchema,
   FeynmanTurnRequestSchema,
   HintRequestSchema,
   NoteToCardsRequestSchema,
@@ -54,6 +55,18 @@ export function createAiRoutes(db: AppDatabase, aiGateway: AiGateway) {
         parsed.currentInput,
       );
       return c.json(hint);
+    } catch (err) {
+      mapAiErrorToHttp(err);
+    }
+  });
+
+  router.post('/extract-keywords', async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const parsed = ExtractKeywordsRequestSchema.parse(body);
+
+    try {
+      const keywords = await aiGateway.extractKeywords(parsed.items, parsed.prompt);
+      return c.json({ keywords });
     } catch (err) {
       mapAiErrorToHttp(err);
     }

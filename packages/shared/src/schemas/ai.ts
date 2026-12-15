@@ -72,6 +72,20 @@ export const HintResponseSchema = z.object({
 
 export type HintResponse = z.infer<typeof HintResponseSchema>;
 
+// 2b. AI keyword anchor extraction for exact recall
+export const ExtractKeywordsRequestSchema = z.object({
+  items: z.array(z.string().trim().min(1)).min(1, '至少需要一条内容').max(50, '单次最多提取 50 条'),
+  prompt: z.string().max(4000).optional(),
+});
+
+export type ExtractKeywordsRequest = z.infer<typeof ExtractKeywordsRequestSchema>;
+
+export const ExtractKeywordsResponseSchema = z.object({
+  keywords: z.array(z.array(z.string())),
+});
+
+export type ExtractKeywordsResponse = z.infer<typeof ExtractKeywordsResponseSchema>;
+
 // 3. Semantic QA 4-state judge
 export const SemanticVerdictSchema = z.enum([
   'correct',
