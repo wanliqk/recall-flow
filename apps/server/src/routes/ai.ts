@@ -65,8 +65,8 @@ export function createAiRoutes(db: AppDatabase, aiGateway: AiGateway) {
     const parsed = ExtractKeywordsRequestSchema.parse(body);
 
     try {
-      const keywords = await aiGateway.extractKeywords(parsed.items, parsed.prompt);
-      return c.json({ keywords });
+      const result = await aiGateway.extractKeywords(parsed.items, parsed.prompt);
+      return c.json(result);
     } catch (err) {
       mapAiErrorToHttp(err);
     }

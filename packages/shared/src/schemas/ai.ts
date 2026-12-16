@@ -82,6 +82,7 @@ export type ExtractKeywordsRequest = z.infer<typeof ExtractKeywordsRequestSchema
 
 export const ExtractKeywordsResponseSchema = z.object({
   keywords: z.array(z.array(z.string())),
+  cues: z.array(z.array(z.string())).optional(),
 });
 
 export type ExtractKeywordsResponse = z.infer<typeof ExtractKeywordsResponseSchema>;

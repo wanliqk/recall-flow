@@ -23,20 +23,22 @@ const emit = defineEmits<{
 const content = computed(() => props.card.content as SpeechContent);
 const paragraphs = computed(() => content.value.paragraphs ?? []);
 const keywords = computed(() => content.value.keywords ?? []);
+const cues = computed(() => content.value.cues ?? []);
 const targetSec = computed(() => content.value.targetDurationSec ?? 60);
 
 type SubMode = 'full' | 'chunked';
-type CueLevel = 'off' | 'first' | 'full';
+type CueMode = 'off' | 'structure';
 type ChunkStage = 'preview' | 'practice_current' | 'practice_cumulative';
 
 const subMode = ref<SubMode>('full');
-const cueLevel = ref<CueLevel>('full');
+const cueMode = ref<CueMode>('off');
 const chunkIndex = ref(0);
 const chunkStage = ref<ChunkStage>('preview');
 const chunkSpeechText = ref('');
 const chunkJudgeResult = ref<SpeechJudgeResult | null>(null);
 
 const userSpeech = ref('');
+const fullPracticeResult = ref<SpeechJudgeResult | null>(null);
 const hintLevelUsed = ref(0);
 const submitting = ref(false);
 const submitError = ref('');
@@ -78,14 +80,7 @@ function formatClock(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-const hasSavedKeywords = computed(() =>
-  keywords.value.some((row) => row.length > 0),
-);
-
-const effectiveHintLevel = computed(() => {
-  const cueHint = cueLevel.value === 'full' ? 2 : cueLevel.value === 'first' ? 1 : 0;
-  return Math.max(hintLevelUsed.value, cueHint);
-});
+const hasSavedCues = computed(() => cues.value.some((row) => row.length > 0));
 
 const judgeResult = computed(
   () => (result.value?.judgeResult as SpeechJudgeResult | undefined) ?? null,
@@ -110,24 +105,30 @@ const isCoveringAllParagraphs = computed(
   () => chunkTargetParagraphs.value.length === paragraphs.value.length,
 );
 
-function buildCueRows(startIdx: number, paraSlice: string[], kwSlice: string[][]) {
-  return paraSlice.map((para, offset) => {
+// Build abstract structure teleprompter rows — NEVER leaks verbatim grading keywords!
+function buildStructureRows(startIdx: number, count: number) {
+  const rows: Array<{ num: number; cues: string[]; fallback: boolean }> = [];
+  for (let offset = 0; offset < count; offset++) {
     const absIdx = startIdx + offset;
-    const saved = kwSlice[offset] ?? [];
+    const saved = cues.value[absIdx] ?? [];
     if (saved.length > 0) {
-      const cues = cueLevel.value === 'first' ? saved.slice(0, 1) : saved;
-      return { num: absIdx + 1, cues };
+      rows.push({ num: absIdx + 1, cues: saved, fallback: false });
+    } else {
+      const kwCount = (keywords.value[absIdx] ?? []).length;
+      rows.push({
+        num: absIdx + 1,
+        cues: [kwCount > 0 ? `第 ${absIdx + 1} 段（需覆盖 ${kwCount} 个核心要点）` : `第 ${absIdx + 1} 段`],
+        fallback: true,
+      });
     }
-    const clean = para.trim();
-    const fallback = clean.slice(0, Math.min(4, clean.length)) + (clean.length > 4 ? '…' : '');
-    return { num: absIdx + 1, cues: [fallback] };
-  });
+  }
+  return rows;
 }
 
-const fullCueRows = computed(() => buildCueRows(0, paragraphs.value, keywords.value));
-const chunkCueRows = computed(() => {
+const fullStructureRows = computed(() => buildStructureRows(0, paragraphs.value.length));
+const chunkStructureRows = computed(() => {
   const start = chunkStage.value === 'practice_current' ? chunkIndex.value : 0;
-  return buildCueRows(start, chunkTargetParagraphs.value, chunkTargetKeywords.value);
+  return buildStructureRows(start, chunkTargetParagraphs.value.length);
 });
 
 function resetChunk() {
@@ -139,10 +140,11 @@ function resetChunk() {
 function resetState() {
   resetStopwatch();
   subMode.value = 'full';
-  cueLevel.value = hasSavedKeywords.value ? 'off' : 'off';
+  cueMode.value = 'off';
   chunkIndex.value = 0;
   resetChunk();
   userSpeech.value = '';
+  fullPracticeResult.value = null;
   hintLevelUsed.value = 0;
   submitError.value = '';
   result.value = null;
@@ -154,6 +156,12 @@ watch(() => props.card.id, resetState, { immediate: true });
 watch(subMode, () => {
   chunkIndex.value = 0;
   resetChunk();
+  fullPracticeResult.value = null;
+});
+
+watch(cueMode, () => {
+  // Switching between teleprompter practice and blind exam resets in-progress practice result
+  fullPracticeResult.value = null;
 });
 
 onBeforeUnmount(stopStopwatch);
@@ -203,7 +211,33 @@ function goPrevChunk() {
   }
 }
 
-async function submitToServer(text: string) {
+// Local teleprompter self-check (NEVER updates FSRS schedule)
+function runFullTeleprompterPractice() {
+  if (!userSpeech.value.trim()) {
+    submitError.value = '请先口述或输入你的讲稿内容后再自测';
+    return;
+  }
+  submitError.value = '';
+  stopStopwatch();
+  fullPracticeResult.value = judgeSpeechAnswer(paragraphs.value, keywords.value, userSpeech.value);
+}
+
+function retryFullPractice() {
+  userSpeech.value = '';
+  fullPracticeResult.value = null;
+  resetStopwatch();
+}
+
+function startBlindOfficialExam() {
+  cueMode.value = 'off';
+  subMode.value = 'full';
+  userSpeech.value = '';
+  fullPracticeResult.value = null;
+  submitError.value = '';
+  resetStopwatch();
+}
+
+async function submitOfficialBlindToServer(text: string) {
   if (!text.trim()) {
     submitError.value = '请先语音口述或输入你的讲稿内容后再提交';
     return;
@@ -217,7 +251,7 @@ async function submitToServer(text: string) {
       mode: 'speech',
       userSpeech: text,
       durationMs: elapsedSec.value > 0 ? elapsedSec.value * 1000 : Date.now() - startedAt.value,
-      hintLevelUsed: effectiveHintLevel.value,
+      hintLevelUsed: hintLevelUsed.value,
     });
     result.value = res;
   } catch (err) {
@@ -228,10 +262,10 @@ async function submitToServer(text: string) {
   }
 }
 
-function submitChunkPassedToFsrs() {
+function submitBlindChunkPassedToFsrs() {
   userSpeech.value = chunkSpeechText.value;
   subMode.value = 'full';
-  void submitToServer(chunkSpeechText.value);
+  void submitOfficialBlindToServer(chunkSpeechText.value);
 }
 </script>
 
@@ -247,10 +281,9 @@ function submitChunkPassedToFsrs() {
 
       <div class="rf-cue-toggle">
         <span class="rf-cue-label">提词器：</span>
-        <el-radio-group v-model="cueLevel" size="small" :disabled="Boolean(result)">
-          <el-radio-button value="off">脱稿</el-radio-button>
-          <el-radio-button value="first">首词</el-radio-button>
-          <el-radio-button value="full">完整骨架</el-radio-button>
+        <el-radio-group v-model="cueMode" size="small" :disabled="Boolean(result)">
+          <el-radio-button value="off">脱稿（正式考核）</el-radio-button>
+          <el-radio-button value="structure">结构提词（仅练习）</el-radio-button>
         </el-radio-group>
       </div>
 
@@ -269,21 +302,27 @@ function submitChunkPassedToFsrs() {
     <div v-if="subMode === 'chunked' && !result" class="rf-chunk-box">
       <div class="rf-chunk-head">
         <span>第 {{ chunkIndex + 1 }} / {{ paragraphs.length }} 段</span>
-        <span class="rf-chunk-note">允许自然换词表达，只需讲全本段关键锚点</span>
+        <span class="rf-chunk-note">
+          {{
+            cueMode === 'structure'
+              ? '当前为结构提词练习，全篇通关后需关闭提词器再脱稿提交 FSRS'
+              : '脱稿滚雪球：允许自然换词表达，讲全核心锚点即可'
+          }}
+        </span>
       </div>
 
       <template v-if="chunkStage === 'preview'">
         <div class="rf-para-preview">{{ paragraphs[chunkIndex] }}</div>
-        <div v-if="(keywords[chunkIndex] ?? []).length > 0" class="rf-para-kws">
-          <span>必讲锚点：</span>
+        <div v-if="(cues[chunkIndex] ?? []).length > 0" class="rf-para-kws">
+          <span>结构线索：</span>
           <el-tag
-            v-for="(kw, idx) in keywords[chunkIndex]"
+            v-for="(cue, idx) in cues[chunkIndex]"
             :key="idx"
             size="small"
-            type="warning"
+            type="info"
             effect="light"
           >
-            {{ kw }}
+            {{ cue }}
           </el-tag>
         </div>
 
@@ -315,21 +354,24 @@ function submitChunkPassedToFsrs() {
       </template>
 
       <template v-else-if="!chunkJudgeResult">
-        <div v-if="cueLevel !== 'off'" class="rf-cue-panel">
+        <div v-if="cueMode === 'structure'" class="rf-cue-panel">
           <div class="rf-cue-head">
-            <span>{{ cueLevel === 'full' ? '提词骨架（看着关键词自然讲出）' : '首词提词' }}</span>
+            <span>抽象结构提词（仅提示逻辑维度，不剧透评分锚点）</span>
+            <span v-if="!hasSavedCues" class="rf-cue-tip">
+              可在编辑卡片时点「AI 提取提词与锚点」生成更细结构提示
+            </span>
           </div>
           <div class="rf-cue-rows">
-            <div v-for="row in chunkCueRows" :key="row.num" class="rf-cue-row">
+            <div v-for="row in chunkStructureRows" :key="row.num" class="rf-cue-row">
               <span class="rf-cue-num">{{ row.num }}.</span>
               <el-tag
-                v-for="(kw, idx) in row.cues"
+                v-for="(cue, idx) in row.cues"
                 :key="idx"
                 size="small"
-                type="warning"
+                type="info"
                 effect="light"
               >
-                {{ kw }}
+                {{ cue }}
               </el-tag>
             </div>
           </div>
@@ -417,88 +459,153 @@ function submitChunkPassedToFsrs() {
           >
             进入下一段（第 {{ chunkIndex + 2 }}/{{ paragraphs.length }} 段）→
           </el-button>
+          <!-- Hard isolation: only allow direct FSRS submit when teleprompter is OFF -->
           <el-button
-            v-if="isCoveringAllParagraphs"
+            v-if="isCoveringAllParagraphs && cueMode === 'off'"
             type="success"
             size="small"
             :loading="submitting"
-            @click="submitChunkPassedToFsrs"
+            @click="submitBlindChunkPassedToFsrs"
           >
-            全篇要点已过关，直接提交更新 FSRS 排期
+            全篇脱稿已过关，直接提交更新 FSRS 排期
+          </el-button>
+          <el-button
+            v-else-if="isCoveringAllParagraphs && cueMode === 'structure'"
+            type="primary"
+            size="small"
+            @click="startBlindOfficialExam"
+          >
+            练习已熟！关闭提词器，开始脱稿正式考核 →
           </el-button>
         </div>
       </div>
     </div>
 
-    <!-- Full speech official recall -->
+    <!-- Full speech mode -->
     <div v-else-if="!result">
-      <div v-if="cueLevel !== 'off'" class="rf-cue-panel">
-        <div class="rf-cue-head">
-          <span>
-            {{
-              cueLevel === 'full'
-                ? '提词骨架（开启完整骨架提交，通过后最高计为 Hard）'
-                : '首词提词（开启首词提交，通过后最高计为 Good）'
-            }}
-          </span>
-          <span v-if="!hasSavedKeywords" class="rf-cue-tip">
-            建议在编辑卡片时点击「AI 提取关键词」获得更精准的提词锚点
-          </span>
-        </div>
-        <div class="rf-cue-rows">
-          <div v-for="row in fullCueRows" :key="row.num" class="rf-cue-row">
-            <span class="rf-cue-num">{{ row.num }}.</span>
-            <el-tag
-              v-for="(kw, idx) in row.cues"
-              :key="idx"
-              size="small"
-              type="warning"
-              effect="light"
-            >
-              {{ kw }}
-            </el-tag>
+      <!-- Teleprompter practice result view (hard-isolated from FSRS, hides textarea to prevent copying) -->
+      <div v-if="fullPracticeResult" class="rf-practice-result">
+        <el-alert
+          :title="
+            fullPracticeResult.passed
+              ? `提词自测覆盖率 ${Math.round(fullPracticeResult.coverage * 100)}%（${fullPracticeResult.matchedCount}/${fullPracticeResult.totalCount}）— 练习不更新 FSRS 排期`
+              : `提词自测覆盖率 ${Math.round(fullPracticeResult.coverage * 100)}%（${fullPracticeResult.matchedCount}/${fullPracticeResult.totalCount}）— 练习不计错，可继续练或关闭提词器正式考核`
+          "
+          :type="fullPracticeResult.passed ? 'success' : 'warning'"
+          show-icon
+          :closable="false"
+          style="margin-bottom: 12px"
+        />
+
+        <div class="rf-para-results">
+          <div
+            v-for="pr in fullPracticeResult.paragraphResults"
+            :key="pr.index"
+            class="rf-para-result-card"
+            :class="pr.passed ? 'is-ok' : 'is-miss'"
+          >
+            <div class="rf-para-result-tags">
+              <strong>第 {{ pr.index + 1 }} 段（{{ Math.round(pr.coverage * 100) }}%）：</strong>
+              <el-tag v-for="kw in pr.matchedKeywords" :key="`m-${kw}`" size="small" type="success">
+                ✓ {{ kw }}
+              </el-tag>
+              <el-tag v-for="kw in pr.missedKeywords" :key="`x-${kw}`" size="small" type="danger">
+                漏讲：{{ kw }}
+              </el-tag>
+            </div>
+            <div class="rf-para-ref">参考讲稿：{{ pr.text }}</div>
           </div>
         </div>
+
+        <div class="rf-chunk-next-bar">
+          <el-button type="primary" @click="startBlindOfficialExam">
+            关闭提词器，清空开始脱稿正式考核 →
+          </el-button>
+          <el-button @click="retryFullPractice">继续提词练习（清空重讲）</el-button>
+        </div>
       </div>
 
-      <el-input
-        v-model="userSpeech"
-        type="textarea"
-        :rows="6"
-        placeholder="用自己的话流畅口述整篇内容（可点击下方「语音输入」，无需逐字死背“和/另外”等连接词，系统按核心锚点覆盖率判定）"
-        :disabled="submitting"
-      />
+      <!-- Active input phase -->
+      <template v-else>
+        <div v-if="cueMode === 'structure'" class="rf-cue-panel">
+          <div class="rf-cue-head">
+            <span>抽象结构提词（练习态：仅做本地要点自测，不更新 FSRS 排期）</span>
+            <span v-if="!hasSavedCues" class="rf-cue-tip">
+              可在编辑卡片时点「AI 提取提词与锚点」生成更细结构提示
+            </span>
+          </div>
+          <div class="rf-cue-rows">
+            <div v-for="row in fullStructureRows" :key="row.num" class="rf-cue-row">
+              <span class="rf-cue-num">{{ row.num }}.</span>
+              <el-tag
+                v-for="(cue, idx) in row.cues"
+                :key="idx"
+                size="small"
+                type="info"
+                effect="light"
+              >
+                {{ cue }}
+              </el-tag>
+            </div>
+          </div>
+        </div>
 
-      <div class="rf-input-toolbar">
-        <SpeechInputButton :disabled="submitting" @transcript="appendFullSpeech" />
-        <el-button type="primary" :loading="submitting" @click="submitToServer(userSpeech)">
-          提交要点判定
-        </el-button>
-      </div>
+        <el-input
+          v-model="userSpeech"
+          type="textarea"
+          :rows="6"
+          :placeholder="
+            cueMode === 'structure'
+              ? '看着上方抽象结构提词练习口述（仅本地自测，熟练后请切到「脱稿」正式考核）'
+              : '脱稿口述整篇内容（可点击下方「语音输入」，允许自然换词与省略“和”字，系统按必讲锚点覆盖率判定）'
+          "
+          :disabled="submitting"
+        />
 
-      <HintPanel
-        :card-id="card.id"
-        :current-input="userSpeech"
-        :disabled="submitting"
-        @update:hint-level="hintLevelUsed = $event"
-      />
+        <div class="rf-input-toolbar">
+          <SpeechInputButton :disabled="submitting" @transcript="appendFullSpeech" />
+          <el-button
+            v-if="cueMode === 'structure'"
+            type="warning"
+            @click="runFullTeleprompterPractice"
+          >
+            提词自测（不更新 FSRS）
+          </el-button>
+          <el-button
+            v-else
+            type="primary"
+            :loading="submitting"
+            @click="submitOfficialBlindToServer(userSpeech)"
+          >
+            提交脱稿正式考核
+          </el-button>
+        </div>
 
-      <el-alert
-        v-if="submitError"
-        :title="submitError"
-        type="error"
-        show-icon
-        :closable="false"
-        style="margin-top: 12px"
-      />
+        <HintPanel
+          v-if="cueMode === 'off'"
+          :card-id="card.id"
+          :current-input="userSpeech"
+          :disabled="submitting"
+          @update:hint-level="hintLevelUsed = $event"
+        />
+
+        <el-alert
+          v-if="submitError"
+          :title="submitError"
+          type="error"
+          show-icon
+          :closable="false"
+          style="margin-top: 12px"
+        />
+      </template>
     </div>
 
-    <!-- Official submission result -->
+    <!-- Official blind submission result -->
     <div v-else-if="judgeResult" class="rf-result-box">
       <el-alert
         :title="
           result.passed
-            ? `口述过关！要点覆盖率 ${Math.round(judgeResult.coverage * 100)}%（${judgeResult.matchedCount}/${judgeResult.totalCount}），排期已推进`
+            ? `脱稿口述过关！要点覆盖率 ${Math.round(judgeResult.coverage * 100)}%（${judgeResult.matchedCount}/${judgeResult.totalCount}），排期已推进`
             : `要点覆盖率 ${Math.round(judgeResult.coverage * 100)}%（${judgeResult.matchedCount}/${judgeResult.totalCount}），遗漏要点较多，已标记为重来 (Again)`
         "
         :type="result.passed ? 'success' : 'error'"
@@ -625,8 +732,8 @@ function submitChunkPassedToFsrs() {
 .rf-cue-panel {
   margin-bottom: 12px;
   padding: 10px 12px;
-  background: #fffbeb;
-  border: 1px solid #fde68a;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
   border-radius: 8px;
 }
 
@@ -638,13 +745,13 @@ function submitChunkPassedToFsrs() {
   flex-wrap: wrap;
   font-size: 12px;
   font-weight: 600;
-  color: #92400e;
+  color: #0369a1;
   margin-bottom: 8px;
 }
 
 .rf-cue-tip {
   font-weight: 400;
-  color: #b45309;
+  color: #0284c7;
 }
 
 .rf-cue-rows {
@@ -662,7 +769,7 @@ function submitChunkPassedToFsrs() {
 }
 
 .rf-cue-num {
-  color: #92400e;
+  color: #0369a1;
   font-weight: 600;
   min-width: 22px;
 }

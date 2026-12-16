@@ -45,6 +45,7 @@ const form = reactive<{
   prompt: string;
   exactItemsText: string;
   exactKeywordsText: string;
+  speechCuesText: string;
   exactOrdered: boolean;
   clozeTemplate: string;
   flashcardBack: string;
@@ -61,6 +62,7 @@ const form = reactive<{
   prompt: '',
   exactItemsText: '',
   exactKeywordsText: '',
+  speechCuesText: '',
   exactOrdered: true,
   clozeTemplate: '',
   flashcardBack: '',
@@ -117,7 +119,14 @@ async function onExtractKeywords() {
       prompt: form.prompt.trim() || undefined,
     });
     form.exactKeywordsText = res.keywords.map((row) => row.join(' · ')).join('\n');
-    ElMessage.success(`已为 ${res.keywords.length} 条内容提取关键词锚点，可自由微调`);
+    if (res.cues && res.cues.length > 0) {
+      form.speechCuesText = res.cues.map((row) => row.join(' · ')).join('\n');
+    }
+    ElMessage.success(
+      form.mode === 'speech'
+        ? `已为 ${res.keywords.length} 段生成抽象结构提词与必讲评分锚点，可自由微调`
+        : `已为 ${res.keywords.length} 条内容提取关键词锚点，可自由微调`,
+    );
   } catch (err) {
     errorMessage.value =
       err instanceof ApiClientError ? err.message : 'AI 提取关键词失败，你也可以手动输入';
@@ -171,6 +180,7 @@ watch(
         const c = card.content as SpeechContent;
         form.exactItemsText = (c.paragraphs ?? []).join('\n');
         form.exactKeywordsText = (c.keywords ?? []).map((row) => row.join(' · ')).join('\n');
+        form.speechCuesText = (c.cues ?? []).map((row) => row.join(' · ')).join('\n');
         form.speechTargetDurationSec = c.targetDurationSec ?? 60;
         form.notes = c.notes ?? '';
       }
@@ -180,6 +190,7 @@ watch(
       form.prompt = '';
       form.exactItemsText = '';
       form.exactKeywordsText = '';
+      form.speechCuesText = '';
       form.exactOrdered = true;
       form.clozeTemplate = '';
       form.flashcardBack = '';
@@ -272,9 +283,16 @@ async function onSubmit() {
     const keywords = rawKwRows.some((r) => r.length > 0)
       ? paragraphs.map((_, idx) => rawKwRows[idx] ?? [])
       : [];
+    const rawCueRows = form.speechCuesText.trim()
+      ? parseKeywordsText(form.speechCuesText)
+      : [];
+    const cues = rawCueRows.some((r) => r.length > 0)
+      ? paragraphs.map((_, idx) => rawCueRows[idx] ?? [])
+      : [];
     content = {
       paragraphs,
       keywords,
+      cues,
       targetDurationSec: form.speechTargetDurationSec,
       ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
     };
@@ -401,7 +419,7 @@ async function onSubmit() {
               <span>
                 {{
                   form.mode === 'speech'
-                    ? '必讲关键词锚点（推荐用 AI 提取，口述时按锚点覆盖率判定，不卡“和”字）'
+                    ? '必讲评分锚点（后台判定覆盖率用，绝不直接显示在提词器中）'
                     : '关键词锚点（可选，每行对应上方一条，用 · 或 、 分隔）'
                 }}
               </span>
@@ -413,7 +431,7 @@ async function onSubmit() {
                 :disabled="!form.exactItemsText.trim()"
                 @click="onExtractKeywords"
               >
-                AI 提取关键词
+                {{ form.mode === 'speech' ? 'AI 提取提词与锚点' : 'AI 提取关键词' }}
               </el-button>
             </div>
           </template>
@@ -421,7 +439,18 @@ async function onSubmit() {
             v-model="form.exactKeywordsText"
             type="textarea"
             :rows="4"
-            placeholder="例如：&#10;赵万里 · 自我介绍&#10;Python · Java · Vue 3 · Docker"
+            placeholder="例如：&#10;赵万里 · 企业级应用开发 · 业务流程自动化&#10;Python · Java · Vue 3 · Docker · 大模型 API · Agent"
+          />
+        </el-form-item>
+        <el-form-item
+          v-if="form.mode === 'speech'"
+          label="抽象结构提词（练习提词器专用，只提示逻辑维度、不剧透具体答案）"
+        >
+          <el-input
+            v-model="form.speechCuesText"
+            type="textarea"
+            :rows="3"
+            placeholder="例如：&#10;个人定位 · 业务领域 · 完整交付链路&#10;全栈语言 · 工程与部署 · AI 与自动化实践"
           />
         </el-form-item>
         <el-form-item v-if="form.mode === 'exact'" label="顺序要求">

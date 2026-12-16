@@ -50,6 +50,7 @@ const DraftsEnvelopeSchema = z.object({
 
 const KeywordsEnvelopeSchema = z.object({
   keywords: z.array(z.array(z.string())),
+  cues: z.array(z.array(z.string())).optional(),
 });
 
 export function extractJsonFromText(raw: string): unknown {
@@ -145,7 +146,10 @@ export class AiGateway {
     };
   }
 
-  async extractKeywords(items: string[], prompt?: string): Promise<string[][]> {
+  async extractKeywords(
+    items: string[],
+    prompt?: string,
+  ): Promise<{ keywords: string[][]; cues: string[][] }> {
     const scenarioCfg = this.config.hint;
     const raw = await this.transport.complete(scenarioCfg, {
       temperature: 0.1,
@@ -154,12 +158,10 @@ export class AiGateway {
         {
           role: 'system',
           content: [
-            '你是记忆锚点提取专家。给定按行拆分的待背诵/口述文本，请为每一行提取高区分度的「必讲关键词锚点」（核心技术词、关键名词、核心动作、数字、项目成果），用于看关键词展开口述与要点覆盖校验。',
-            '必须严格遵守以下规则：',
-            '1. 严格返回 JSON：{"keywords": [["词1","词2"], ["词3","词4"], ...]}，keywords 数组长度必须与输入 items 长度完全一致，逐行一一对应。',
-            '2. 覆盖整行前、中、后全部核心要点，不要只提取前半句！按行长灵活控制数量：短句（≤25字）提取 2-4 个；中等段落（26-60字）提取 4-7 个；长段落（>60字）提取 6-10 个，确保每个独立分句的核心信息都有对应锚点。',
-            '3. 【极其重要】每个关键词必须是该行原文中真实出现的「连续原文子串」（原样截取），绝对禁止自行缩写、跳字拼接或改写！例如原文是「Agent 应用开发」，应提取「Agent」或「Agent 应用开发」，绝不能改写成「Agent开发」；原文是「Docker 容器化部署」，应提取「Docker」或「容器化部署」。',
-            '4. 不要提取无意义虚词或连接词（如「技术方面」「我主要使用」「同时具备」「另外」「和」）。',
+            '你是记忆锚点与演讲提词专家。给定按行拆分的待背诵/口述文本，请同时为每一行生成两套完全不同层级的辅助信息：',
+            '1) keywords（必讲评分锚点）：用于后台判定用户是否讲全要点，必须是该行原文中真实出现的「连续原文子串」（原样截取，禁止缩写或改写，例如原文「Agent 应用开发」提取「Agent」或「Agent 应用开发」，绝不能改写成「Agent开发」）。覆盖整行前中后全部核心要点：短句（≤25字）2-4 个，中等（26-60字）4-7 个，长段（>60字）6-10 个。',
+            '2) cues（抽象结构提词）：用于练习时的提词器，只提示“这一段要讲哪几个逻辑维度”（2-4 个简短抽象标签，如「全栈语言」「工程部署」「AI 实践」「覆盖规模」），【绝对不能】直接剧透具体技术栈名称、具体数字、人名或原词答案！',
+            '严格返回 JSON：{"keywords": [[...], ...], "cues": [[...], ...]}，两个数组长度都必须与输入 items 完全一致。',
           ].join('\n'),
         },
         {
@@ -174,8 +176,8 @@ export class AiGateway {
 
     const parsed = KeywordsEnvelopeSchema.parse(extractJsonFromText(raw));
 
-    // Guarantee 1-to-1 alignment AND verbatim substring safety so speaking the original text never false-negatives
-    return items.map((item, idx) => {
+    // 1. Guarantee 1-to-1 alignment AND verbatim substring safety for keywords
+    const keywords = items.map((item, idx) => {
       const itemNorm = normalizeExactText(item);
       const row = parsed.keywords[idx] ?? [];
       const seen = new Set<string>();
@@ -209,6 +211,19 @@ export class AiGateway {
       const capped = cleaned.slice(0, 12);
       return capped.length > 0 ? capped : [item.slice(0, Math.min(4, item.length))];
     });
+
+    // 2. Clean abstract structure cues (never leaking exact keyword tokens if identical)
+    const cues = items.map((_, idx) => {
+      const kwNormSet = new Set((keywords[idx] ?? []).map((k) => normalizeExactText(k)));
+      const rawCues = parsed.cues?.[idx] ?? [];
+      const cleaned = rawCues
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0 && !kwNormSet.has(normalizeExactText(c)))
+        .slice(0, 5);
+      return cleaned.length > 0 ? cleaned : [`第 ${idx + 1} 段要点（${(keywords[idx] ?? []).length} 项）`];
+    });
+
+    return { keywords, cues };
   }
 
   async judgeSemanticAnswer(

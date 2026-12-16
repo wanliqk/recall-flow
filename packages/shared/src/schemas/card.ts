@@ -61,6 +61,7 @@ export const FeynmanContentSchema = z.object({
 export const SpeechContentSchema = z.object({
   paragraphs: z.array(z.string().min(1)).min(1),
   keywords: z.array(z.array(z.string().trim().min(1))).default([]),
+  cues: z.array(z.array(z.string().trim().min(1))).default([]),
   targetDurationSec: z.number().int().min(10).max(600).default(60),
   notes: z.string().optional(),
 });

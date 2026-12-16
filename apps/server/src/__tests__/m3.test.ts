@@ -182,11 +182,15 @@ describe('M3 AI gateway, 3-level hints, semantic QA, Feynman, and note-to-cards 
     const mockTransport: AiTransport = {
       async complete(_cfg, options) {
         const sys = options.messages[0]?.content ?? '';
-        if (sys.includes('记忆锚点提取专家')) {
+        if (sys.includes('记忆锚点与演讲提词专家')) {
           return JSON.stringify({
             keywords: [
               ['赵万里', '企业级应用开发', '业务流程自动化'],
               ['Python', 'Java', 'Vue 3', '数据库', '接口开发', 'Docker', '大模型 API', 'Agent开发', '业务自动化'],
+            ],
+            cues: [
+              ['个人定位', '核心业务领域'],
+              ['全栈语言', '工程部署', 'AI 与自动化实践'],
             ],
           });
         }
@@ -259,6 +263,10 @@ describe('M3 AI gateway, 3-level hints, semantic QA, Feynman, and note-to-cards 
     expect(kwBody.keywords[1]).toContain('Agent');
     expect(kwBody.keywords[1]).not.toContain('Agent开发');
     expect(kwBody.keywords[1].length).toBeGreaterThan(6);
+    expect(kwBody.cues).toEqual([
+      ['个人定位', '核心业务领域'],
+      ['全栈语言', '工程部署', 'AI 与自动化实践'],
+    ]);
 
     // 2. AI timeout -> unverifiable, NOT recorded
     nextJudgeResponse = 'TIMEOUT';
