@@ -269,6 +269,12 @@ function submitPassedCumulativeToFsrs() {
   inRecallStage.value = true;
   void submitTextToServer(chunkUserText.value);
 }
+
+function diffTokenTitle(type: 'equal' | 'missing' | 'extra'): string {
+  if (type === 'equal') return '正确命中';
+  if (type === 'missing') return '漏掉的字（标准答案中有，你的作答缺失）';
+  return '多写或写错的字（标准答案中没有）';
+}
 </script>
 
 <template>
@@ -425,6 +431,13 @@ function submitPassedCumulativeToFsrs() {
             style="margin-bottom: 10px"
           />
 
+          <div v-if="!chunkJudgeResult.passed" class="rf-diff-legend">
+            <span>图例：</span>
+            <span class="rf-tok-equal">绿色 命中</span>
+            <span class="rf-tok-missing">红底下划线 漏字</span>
+            <span class="rf-tok-extra">橙底删除线 多字/错字</span>
+          </div>
+
           <div class="rf-diff-list">
             <div
               v-for="item in chunkJudgeResult.itemResults"
@@ -445,6 +458,7 @@ function submitPassedCumulativeToFsrs() {
                     v-for="(tok, tIdx) in item.diff"
                     :key="tIdx"
                     :class="`rf-tok-${tok.type}`"
+                    :title="diffTokenTitle(tok.type)"
                   >{{ tok.text }}</span>
                 </div>
                 <div v-else-if="!item.matched" class="rf-diff-actual">
@@ -592,13 +606,20 @@ function submitPassedCumulativeToFsrs() {
         :title="
           result.passed
             ? `全部命中（${judgeResult.matchedCount}/${judgeResult.totalCount}），排期已推进！`
-            : `命中 ${judgeResult.matchedCount}/${judgeResult.totalCount}，已标记为重来 (Again)（红色底纹=漏字，删除线=多字/错字）`
+            : `命中 ${judgeResult.matchedCount}/${judgeResult.totalCount}，已标记为重来 (Again)`
         "
         :type="result.passed ? 'success' : 'error'"
         show-icon
         :closable="false"
         style="margin-bottom: 14px"
       />
+
+      <div v-if="!result.passed" class="rf-diff-legend">
+        <span>图例：</span>
+        <span class="rf-tok-equal">绿色 命中</span>
+        <span class="rf-tok-missing">红底下划线 漏字</span>
+        <span class="rf-tok-extra">橙底删除线 多字/错字</span>
+      </div>
 
       <div class="rf-diff-list">
         <div
@@ -616,6 +637,7 @@ function submitPassedCumulativeToFsrs() {
                 v-for="(tok, tIdx) in item.diff"
                 :key="tIdx"
                 :class="`rf-tok-${tok.type}`"
+                :title="diffTokenTitle(tok.type)"
               >{{ tok.text }}</span>
             </div>
             <div v-else-if="!item.matched" class="rf-diff-actual">
@@ -796,6 +818,16 @@ function submitPassedCumulativeToFsrs() {
   gap: 10px;
   margin-top: 12px;
   flex-wrap: wrap;
+}
+
+.rf-diff-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--rf-text-muted);
 }
 
 .rf-diff-list {
