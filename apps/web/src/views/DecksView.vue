@@ -128,18 +128,22 @@ onMounted(loadDecks);
         <p class="rf-deck-desc">{{ deck.description || '暂无描述' }}</p>
 
         <div class="rf-deck-actions">
-          <el-button
-            type="primary"
-            size="small"
-            @click="router.push(`/decks/${deck.id}/review`)"
-          >
-            专项复习
-          </el-button>
-          <el-button size="small" @click="router.push(`/decks/${deck.id}`)">
-            管理条目
-          </el-button>
-          <el-button size="small" text @click="openEdit(deck)">编辑</el-button>
-          <el-button size="small" text type="danger" @click="onDelete(deck)">删除</el-button>
+          <div class="rf-deck-actions-main">
+            <el-button
+              type="primary"
+              size="small"
+              @click="router.push(`/decks/${deck.id}/review`)"
+            >
+              专项复习
+            </el-button>
+            <el-button size="small" @click="router.push(`/decks/${deck.id}`)">
+              管理条目
+            </el-button>
+          </div>
+          <div class="rf-deck-actions-sub">
+            <el-button size="small" text @click="openEdit(deck)">编辑</el-button>
+            <el-button size="small" text type="danger" @click="onDelete(deck)">删除</el-button>
+          </div>
         </div>
       </el-card>
     </div>
@@ -188,7 +192,7 @@ onMounted(loadDecks);
 
 .rf-deck-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 16px;
 }
 
@@ -216,7 +220,28 @@ onMounted(loadDecks);
 .rf-deck-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.rf-deck-actions-main,
+.rf-deck-actions-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.rf-deck-actions-sub {
+  gap: 2px;
+}
+
+.rf-deck-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.rf-deck-actions-sub :deep(.el-button.is-text) {
+  padding: 5px 6px;
 }
 </style>
