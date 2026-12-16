@@ -10,11 +10,18 @@ import {
 } from '../index.js';
 
 describe('exact recall judge', () => {
-  it('normalizes whitespace, leading numbering, and Chinese/English punctuation while keeping words & numbers', () => {
-    expect(normalizeExactText('1. 第一条，内容（2026）！')).toBe('第一条内容2026');
+  it('normalizes whitespace, leading numbering, Chinese/English punctuation, and Chinese/Arabic numerals', () => {
+    expect(normalizeExactText('1. 第一条，内容（2026）！')).toBe('第1条内容2026');
     expect(normalizeExactText('（2） HTTP/2.0 多路复用；')).toBe('http20多路复用');
     expect(normalizeExactText('① 保持 100% 准确')).toBe('保持100准确');
     expect(normalizeExactText('2026年目标')).toBe('2026年目标');
+    // Chinese numeral <-> Arabic numeral equivalence
+    expect(normalizeExactText('目前已上线覆盖六十家门店')).toBe(
+      normalizeExactText('目前已上线覆盖 60 家门店'),
+    );
+    expect(normalizeExactText('二零二六年共十五天')).toBe(normalizeExactText('2026年共15天'));
+    expect(normalizeExactText('两百五十万')).toBe('2500000');
+    expect(normalizeExactText('千万不要忘记')).toBe('千万不要忘记');
   });
 
   it('judges ordered exact list strictly by order and item count', () => {
@@ -134,7 +141,7 @@ describe('speech presentation anchor judge', () => {
     const res = judgeSpeechAnswer(
       paragraphs,
       keywords,
-      '技术上我主要用 python java vue3 做全栈，熟悉 docker 部署。项目上用 langgraph mcp 做了商户运营智能体，已经落地六十家门店。',
+      '技术上我主要用 python java vue3 做全栈，熟悉 docker 部署。项目上用 langgraph mcp 做了商户运营智能体，已经落地 60 家门店。',
     );
     expect(res.passed).toBe(true);
     expect(res.coverage).toBe(1);

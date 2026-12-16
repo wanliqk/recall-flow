@@ -23,11 +23,83 @@ export interface ExactJudgeResult {
 const LEADING_MARKER_REGEX =
   /^\s*(?:(?:\d{1,3}|[一二三四五六七八九十]+)\s*[.、)）:：]|[(（]\s*(?:\d{1,3}|[一二三四五六七八九十]+)\s*[)）]|[-*•·▪▸►]|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳])\s*/u;
 
+const CN_DIGITS: Record<string, number> = {
+  零: 0,
+  〇: 0,
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+};
+const CN_SMALL_UNITS: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
+const CN_BIG_UNITS: Record<string, number> = { 万: 10000, 亿: 100000000 };
+const CN_NUMERAL_RUN_REGEX = /[零〇一二两三四五六七八九十][零〇一二两三四五六七八九十百千万亿]*/g;
+
+function parseChineseNumeralRun(token: string): string {
+  // Pure digit sequence without unit chars (e.g. "二零二六" -> "2026", "三" -> "3")
+  if (!/[十百千万亿]/.test(token)) {
+    return Array.from(token)
+      .map((ch) => String(CN_DIGITS[ch] ?? ch))
+      .join('');
+  }
+
+  let total = 0;
+  let section = 0;
+  let num = 0;
+  let hasNum = false;
+
+  for (const ch of Array.from(token)) {
+    if (ch in CN_DIGITS) {
+      num = CN_DIGITS[ch]!;
+      hasNum = true;
+    } else if (ch in CN_SMALL_UNITS) {
+      const unit = CN_SMALL_UNITS[ch]!;
+      if (!hasNum) {
+        if (ch === '十') {
+          num = 1;
+        } else {
+          return token;
+        }
+      }
+      section += num * unit;
+      num = 0;
+      hasNum = false;
+    } else if (ch in CN_BIG_UNITS) {
+      const bigUnit = CN_BIG_UNITS[ch]!;
+      section += num;
+      if (section === 0) {
+        return token;
+      }
+      total += section * bigUnit;
+      section = 0;
+      num = 0;
+      hasNum = false;
+    }
+  }
+
+  return String(total + section + num);
+}
+
+/**
+ * Converts standard Chinese numerals into Arabic digits for equivalence matching
+ * (e.g. "六十家门店" -> "60家门店", "二零二六" -> "2026", "十五" -> "15").
+ */
+export function normalizeChineseNumerals(input: string): string {
+  return input.replace(CN_NUMERAL_RUN_REGEX, (match) => parseChineseNumeralRun(match));
+}
+
 /**
  * Normalizes text for exact recall comparison:
  * - Strips leading list numbering/bullets (only at the start)
  * - NFKC normalization (e.g. fullwidth digits -> ASCII digits)
  * - Removes whitespace and Chinese/English punctuation/symbols
+ * - Converts Chinese numerals to Arabic digits (e.g. "六十" <-> "60")
  * - Strictly preserves all letters, CJK characters, and digits (ASCII case-insensitive)
  */
 export function normalizeExactText(input: string): string {
@@ -39,9 +111,8 @@ export function normalizeExactText(input: string): string {
   while (LEADING_MARKER_REGEX.test(text)) {
     text = text.replace(LEADING_MARKER_REGEX, '');
   }
-  return text
-    .replace(/[\s\p{P}\p{S}]+/gu, '')
-    .toLowerCase();
+  const stripped = text.replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase();
+  return normalizeChineseNumerals(stripped);
 }
 
 function stripLeadingMarkers(input: string): { prefix: string; rest: string } {
@@ -81,27 +152,55 @@ function toNormalizedUnits(input: string): {
     slots.push({ kind: 'passthrough', text: prefix });
   }
 
-  for (const origCh of Array.from(rest)) {
-    const normStr = origCh
-      .normalize('NFKC')
-      .replace(/[\s\p{P}\p{S}]+/gu, '')
-      .toLowerCase();
+  // Walk through `rest`, treating contiguous Chinese numeral runs as unified normalized units
+  let cursor = 0;
+  CN_NUMERAL_RUN_REGEX.lastIndex = 0;
+  let match: RegExpExecArray | null;
 
-    if (normStr.length === 0) {
-      slots.push({ kind: 'passthrough', text: origCh });
-      continue;
+  const pushPlainText = (segment: string) => {
+    for (const origCh of Array.from(segment)) {
+      const normStr = origCh
+        .normalize('NFKC')
+        .replace(/[\s\p{P}\p{S}]+/gu, '')
+        .toLowerCase();
+
+      if (normStr.length === 0) {
+        slots.push({ kind: 'passthrough', text: origCh });
+        continue;
+      }
+
+      const normChars = Array.from(normStr);
+      for (let k = 0; k < normChars.length; k++) {
+        const unitIndex = units.length;
+        units.push({
+          norm: normChars[k]!,
+          orig: k === 0 ? origCh : '',
+        });
+        slots.push({ kind: 'unit', unitIndex });
+      }
     }
+  };
 
-    const normChars = Array.from(normStr);
+  while ((match = CN_NUMERAL_RUN_REGEX.exec(rest)) !== null) {
+    if (match.index > cursor) {
+      pushPlainText(rest.slice(cursor, match.index));
+    }
+    const rawNumeral = match[0];
+    const arabic = parseChineseNumeralRun(rawNumeral);
+    const normChars = Array.from(arabic);
     for (let k = 0; k < normChars.length; k++) {
       const unitIndex = units.length;
       units.push({
         norm: normChars[k]!,
-        // Attach original character to the first expanded NFKC unit so we don't duplicate it
-        orig: k === 0 ? origCh : '',
+        orig: k === 0 ? rawNumeral : '',
       });
       slots.push({ kind: 'unit', unitIndex });
     }
+    cursor = match.index + rawNumeral.length;
+  }
+
+  if (cursor < rest.length) {
+    pushPlainText(rest.slice(cursor));
   }
 
   return { units, slots };
