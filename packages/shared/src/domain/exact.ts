@@ -44,25 +44,91 @@ export function normalizeExactText(input: string): string {
     .toLowerCase();
 }
 
+function stripLeadingMarkers(input: string): { prefix: string; rest: string } {
+  let rest = input;
+  let prefix = '';
+  // Trim leading whitespace into prefix
+  const wsMatch = rest.match(/^\s+/);
+  if (wsMatch) {
+    prefix += wsMatch[0];
+    rest = rest.slice(wsMatch[0].length);
+  }
+  while (LEADING_MARKER_REGEX.test(rest)) {
+    const m = rest.match(LEADING_MARKER_REGEX);
+    if (!m) break;
+    prefix += m[0];
+    rest = rest.slice(m[0].length);
+  }
+  return { prefix, rest };
+}
+
+interface IndexedCharUnit {
+  norm: string;
+  orig: string;
+}
+
+function toNormalizedUnits(input: string): {
+  units: IndexedCharUnit[];
+  // For expected reconstruction: sequence of either a passthrough string or a unit index
+  slots: Array<{ kind: 'passthrough'; text: string } | { kind: 'unit'; unitIndex: number }>;
+} {
+  const { prefix, rest } = stripLeadingMarkers(input);
+  const units: IndexedCharUnit[] = [];
+  const slots: Array<{ kind: 'passthrough'; text: string } | { kind: 'unit'; unitIndex: number }> =
+    [];
+
+  if (prefix) {
+    slots.push({ kind: 'passthrough', text: prefix });
+  }
+
+  for (const origCh of Array.from(rest)) {
+    const normStr = origCh
+      .normalize('NFKC')
+      .replace(/[\s\p{P}\p{S}]+/gu, '')
+      .toLowerCase();
+
+    if (normStr.length === 0) {
+      slots.push({ kind: 'passthrough', text: origCh });
+      continue;
+    }
+
+    const normChars = Array.from(normStr);
+    for (let k = 0; k < normChars.length; k++) {
+      const unitIndex = units.length;
+      units.push({
+        norm: normChars[k]!,
+        // Attach original character to the first expanded NFKC unit so we don't duplicate it
+        orig: k === 0 ? origCh : '',
+      });
+      slots.push({ kind: 'unit', unitIndex });
+    }
+  }
+
+  return { units, slots };
+}
+
 /**
- * Computes a character-level LCS diff between normalized expected & actual lines.
- * - 'equal': matched characters
+ * Computes a character-level LCS diff between expected & actual lines while preserving
+ * expected's original punctuation, spaces, and casing for readability.
+ * - 'equal': matched characters (plus surrounding original punctuation/spaces)
  * - 'missing': characters present in expected but missed by user
  * - 'extra': extra/wrong characters typed by user
  */
 export function computeExactLineDiff(expected: string, actual: string): ExactDiffToken[] {
-  const a = Array.from(normalizeExactText(expected));
-  const b = Array.from(normalizeExactText(actual));
+  const exp = toNormalizedUnits(expected);
+  const act = toNormalizedUnits(actual);
+  const a = exp.units;
+  const b = act.units;
 
   if (a.length === 0 && b.length === 0) return [];
-  if (a.length === 0) return [{ type: 'extra', text: b.join('') }];
-  if (b.length === 0) return [{ type: 'missing', text: a.join('') }];
+  if (a.length === 0) return [{ type: 'extra', text: actual.trim() }];
+  if (b.length === 0) return [{ type: 'missing', text: expected }];
 
-  // Guard against extreme lengths (> 600 chars per line) to keep DP fast
+  // Guard against extreme lengths (> 600 normalized chars per line) to keep DP fast
   if (a.length > 600 || b.length > 600) {
     return [
-      { type: 'missing', text: a.join('') },
-      { type: 'extra', text: b.join('') },
+      { type: 'missing', text: expected },
+      { type: 'extra', text: actual },
     ];
   }
 
@@ -74,7 +140,7 @@ export function computeExactLineDiff(expected: string, actual: string): ExactDif
     const row = dp[i]!;
     const nextRow = dp[i + 1]!;
     for (let j = n - 1; j >= 0; j--) {
-      if (a[i] === b[j]) {
+      if (a[i]!.norm === b[j]!.norm) {
         row[j] = (nextRow[j + 1] ?? 0) + 1;
       } else {
         const down = nextRow[j] ?? 0;
@@ -84,38 +150,79 @@ export function computeExactLineDiff(expected: string, actual: string): ExactDif
     }
   }
 
-  const tokens: ExactDiffToken[] = [];
-  const pushToken = (type: ExactDiffToken['type'], ch: string) => {
-    const last = tokens[tokens.length - 1];
-    if (last && last.type === type) {
-      last.text += ch;
-    } else {
-      tokens.push({ type, text: ch });
-    }
-  };
+  // Record unit match status and any extra text inserted before each expected unit index (0..m)
+  const unitMatched = new Array<boolean>(m).fill(false);
+  const extrasBefore: string[][] = Array.from({ length: m + 1 }, () => []);
 
   let i = 0;
   let j = 0;
   while (i < m && j < n) {
-    if (a[i] === b[j]) {
-      pushToken('equal', a[i]!);
+    if (a[i]!.norm === b[j]!.norm) {
+      unitMatched[i] = true;
       i++;
       j++;
     } else if ((dp[i + 1]?.[j] ?? 0) >= (dp[i]?.[j + 1] ?? 0)) {
-      pushToken('missing', a[i]!);
+      unitMatched[i] = false;
       i++;
     } else {
-      pushToken('extra', b[j]!);
+      extrasBefore[i]!.push(b[j]!.orig);
       j++;
     }
   }
   while (i < m) {
-    pushToken('missing', a[i]!);
+    unitMatched[i] = false;
     i++;
   }
   while (j < n) {
-    pushToken('extra', b[j]!);
+    extrasBefore[m]!.push(b[j]!.orig);
     j++;
+  }
+
+  // Reconstruct readable tokens preserving expected's punctuation, spaces, and casing
+  const tokens: ExactDiffToken[] = [];
+  const pushToken = (type: ExactDiffToken['type'], text: string) => {
+    if (!text) return;
+    const last = tokens[tokens.length - 1];
+    if (last && last.type === type) {
+      last.text += text;
+    } else {
+      tokens.push({ type, text });
+    }
+  };
+
+  let prevUnitIdx = -1;
+  for (let s = 0; s < exp.slots.length; s++) {
+    const slot = exp.slots[s]!;
+    if (slot.kind === 'passthrough') {
+      // Find next unit index to decide if punctuation sits inside a continuous missing span
+      let nextUnitIdx = -1;
+      for (let k = s + 1; k < exp.slots.length; k++) {
+        const nextSlot = exp.slots[k]!;
+        if (nextSlot.kind === 'unit') {
+          nextUnitIdx = nextSlot.unitIndex;
+          break;
+        }
+      }
+      const inMissingSpan =
+        prevUnitIdx >= 0 &&
+        nextUnitIdx >= 0 &&
+        !unitMatched[prevUnitIdx] &&
+        !unitMatched[nextUnitIdx];
+      pushToken(inMissingSpan ? 'missing' : 'equal', slot.text);
+    } else {
+      const idx = slot.unitIndex;
+      const extras = extrasBefore[idx];
+      if (extras && extras.length > 0) {
+        pushToken('extra', extras.join(''));
+      }
+      pushToken(unitMatched[idx] ? 'equal' : 'missing', a[idx]!.orig);
+      prevUnitIdx = idx;
+    }
+  }
+
+  const trailingExtras = extrasBefore[m];
+  if (trailingExtras && trailingExtras.length > 0) {
+    pushToken('extra', trailingExtras.join(''));
   }
 
   return tokens;

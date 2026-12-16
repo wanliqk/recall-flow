@@ -59,6 +59,17 @@ describe('exact recall judge', () => {
       { type: 'missing', text: '继承' },
       { type: 'equal', text: '多态' },
     ]);
+
+    // Preserves original punctuation, spaces, and English casing in diff output
+    const readable = computeExactLineDiff(
+      '技术方面，我主要使用 Python、Java 和 Vue 3 进行全栈开发。',
+      '技术方面我主要使用python java vue 3进行全栈开发',
+    );
+    expect(readable).toEqual([
+      { type: 'equal', text: '技术方面，我主要使用 Python、Java ' },
+      { type: 'missing', text: '和' },
+      { type: 'equal', text: ' Vue 3 进行全栈开发。' },
+    ]);
   });
 
   it('splits long Chinese/English prose into natural semantic clauses without orphan tails', () => {
