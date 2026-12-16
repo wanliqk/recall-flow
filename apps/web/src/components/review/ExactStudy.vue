@@ -33,6 +33,7 @@ const chunkIndex = ref(0);
 const chunkStage = ref<ChunkStage>('preview');
 const chunkUserText = ref('');
 const chunkJudgeResult = ref<ExactJudgeResult | null>(null);
+const peekVisible = ref(false);
 const inRecallStage = ref(true);
 
 const timerLimitSec = ref(60);
@@ -73,6 +74,25 @@ const chunkPracticeTargetItems = computed(() => {
 const isCoveringAllItems = computed(
   () => chunkPracticeTargetItems.value.length === content.value.items.length,
 );
+
+const chunkPeekItems = computed(() => {
+  const text = chunkUserText.value.trim();
+  if (!peekVisible.value || !text) {
+    return chunkPracticeTargetItems.value.map((item) => ({
+      text: item,
+      done: false,
+    }));
+  }
+  const preview = judgeExactAnswer(
+    chunkPracticeTargetItems.value,
+    text,
+    content.value.ordered,
+  );
+  return chunkPracticeTargetItems.value.map((item, idx) => ({
+    text: item,
+    done: Boolean(preview.itemResults[idx]?.matched),
+  }));
+});
 
 const judgeResult = computed(
   () => (result.value?.judgeResult as ExactJudgeResult | undefined) ?? null,
@@ -143,6 +163,7 @@ function resetChunkPractice() {
   chunkStage.value = 'preview';
   chunkUserText.value = '';
   chunkJudgeResult.value = null;
+  peekVisible.value = false;
 }
 
 function resetState() {
@@ -414,6 +435,8 @@ function diffTokenTitle(type: 'equal' | 'missing' | 'extra'): string {
                 trigger="hover"
                 :width="400"
                 popper-class="rf-peek-popover"
+                @show="peekVisible = true"
+                @hide="peekVisible = false"
               >
                 <template #reference>
                   <el-button size="small">看一眼原文</el-button>
@@ -422,8 +445,12 @@ function diffTokenTitle(type: 'equal' | 'missing' | 'extra'): string {
                   class="rf-peek-list"
                   :start="chunkStage === 'practice_current' ? currentChunkStartIndex + 1 : 1"
                 >
-                  <li v-for="(item, idx) in chunkPracticeTargetItems" :key="idx">
-                    {{ item }}
+                  <li
+                    v-for="(item, idx) in chunkPeekItems"
+                    :key="idx"
+                    :class="{ 'is-done': item.done }"
+                  >
+                    {{ item.text }}
                   </li>
                 </ol>
               </el-popover>
@@ -934,5 +961,13 @@ function diffTokenTitle(type: 'equal' | 'missing' | 'extra'): string {
   font-size: 14px;
   color: #1f2937;
   white-space: pre-wrap;
+}
+
+.rf-peek-list li {
+  transition: opacity 0.15s ease;
+}
+
+.rf-peek-list li.is-done {
+  opacity: 0.42;
 }
 </style>

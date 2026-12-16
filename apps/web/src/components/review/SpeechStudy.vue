@@ -36,6 +36,7 @@ const chunkIndex = ref(0);
 const chunkStage = ref<ChunkStage>('preview');
 const chunkSpeechText = ref('');
 const chunkJudgeResult = ref<SpeechJudgeResult | null>(null);
+const peekVisible = ref(false);
 
 const userSpeech = ref('');
 const fullPracticeResult = ref<SpeechJudgeResult | null>(null);
@@ -105,6 +106,29 @@ const isCoveringAllParagraphs = computed(
   () => chunkTargetParagraphs.value.length === paragraphs.value.length,
 );
 
+const chunkPeekRows = computed(() => {
+  const startNum = chunkStage.value === 'practice_current' ? chunkIndex.value + 1 : 1;
+  const text = chunkSpeechText.value.trim();
+  if (!peekVisible.value || !text) {
+    return chunkTargetParagraphs.value.map((para, idx) => ({
+      num: startNum + idx,
+      text: para,
+      done: false,
+    }));
+  }
+  const preview = judgeSpeechAnswer(
+    chunkTargetParagraphs.value,
+    chunkTargetKeywords.value,
+    text,
+    { passThreshold: 1 },
+  );
+  return chunkTargetParagraphs.value.map((para, idx) => ({
+    num: startNum + idx,
+    text: para,
+    done: Boolean(preview.paragraphResults[idx]?.passed),
+  }));
+});
+
 // Build abstract structure teleprompter rows — NEVER leaks verbatim grading keywords!
 function buildStructureRows(startIdx: number, count: number) {
   const rows: Array<{ num: number; cues: string[]; fallback: boolean }> = [];
@@ -135,6 +159,7 @@ function resetChunk() {
   chunkStage.value = 'preview';
   chunkSpeechText.value = '';
   chunkJudgeResult.value = null;
+  peekVisible.value = false;
 }
 
 function resetState() {
@@ -394,20 +419,21 @@ function submitBlindChunkPassedToFsrs() {
               trigger="hover"
               :width="400"
               popper-class="rf-peek-popover"
+              @show="peekVisible = true"
+              @hide="peekVisible = false"
             >
               <template #reference>
                 <el-button size="small">看一眼原文</el-button>
               </template>
               <div class="rf-peek-content">
                 <div
-                  v-for="(para, idx) in chunkTargetParagraphs"
-                  :key="idx"
+                  v-for="row in chunkPeekRows"
+                  :key="row.num"
                   class="rf-peek-para"
+                  :class="{ 'is-done': row.done }"
                 >
-                  <span class="rf-peek-num">
-                    {{ (chunkStage === 'practice_current' ? chunkIndex : 0) + idx + 1 }}.
-                  </span>
-                  <span>{{ para }}</span>
+                  <span class="rf-peek-num">{{ row.num }}.</span>
+                  <span>{{ row.text }}</span>
                 </div>
               </div>
             </el-popover>
@@ -872,6 +898,11 @@ function submitBlindChunkPassedToFsrs() {
   display: flex;
   gap: 6px;
   white-space: pre-wrap;
+  transition: opacity 0.15s ease;
+}
+
+.rf-peek-para.is-done {
+  opacity: 0.42;
 }
 
 .rf-peek-num {
