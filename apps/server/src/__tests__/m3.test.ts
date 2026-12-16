@@ -187,10 +187,12 @@ describe('M3 AI gateway, 3-level hints, semantic QA, Feynman, and note-to-cards 
             keywords: [
               ['赵万里', '企业级应用开发', '业务流程自动化'],
               ['Python', 'Java', 'Vue 3', '数据库', '接口开发', 'Docker', '大模型 API', 'Agent开发', '业务自动化'],
+              ['LangGraph 和 MCP', '人工审批和权限校验', '中和反应'],
             ],
             cues: [
               ['个人定位', '核心业务领域'],
               ['全栈语言', '工程部署', 'AI 与自动化实践'],
+              ['技术框架', '风控机制'],
             ],
           });
         }
@@ -250,6 +252,7 @@ describe('M3 AI gateway, 3-level hints, semantic QA, Feynman, and note-to-cards 
         items: [
           '我叫赵万里，从事企业级应用开发与业务流程自动化',
           '主要使用 Python、Java 和 Vue 3，熟悉数据库、接口开发及 Docker，具备大模型 API 对接、Agent 应用开发和业务自动化经验',
+          '基于 LangGraph 和 MCP 实现功能，并通过人工审批和权限校验保障可控，类似化学中和反应',
         ],
       }),
     });
@@ -263,9 +266,12 @@ describe('M3 AI gateway, 3-level hints, semantic QA, Feynman, and note-to-cards 
     expect(kwBody.keywords[1]).toContain('Agent');
     expect(kwBody.keywords[1]).not.toContain('Agent开发');
     expect(kwBody.keywords[1].length).toBeGreaterThan(6);
+    // Compound anchors with conjunctions split into atomic terms, while real words like "中和反应" stay intact
+    expect(kwBody.keywords[2]).toEqual(['LangGraph', 'MCP', '人工审批', '权限校验', '中和反应']);
     expect(kwBody.cues).toEqual([
       ['个人定位', '核心业务领域'],
       ['全栈语言', '工程部署', 'AI 与自动化实践'],
+      ['技术框架', '风控机制'],
     ]);
 
     // 2. AI timeout -> unverifiable, NOT recorded

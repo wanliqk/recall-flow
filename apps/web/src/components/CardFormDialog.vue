@@ -77,6 +77,16 @@ const form = reactive<{
 
 const clozePreview = computed(() => parseClozeTemplate(form.clozeTemplate));
 const exactLineCount = computed(() => splitLines(form.exactItemsText).length);
+const longParagraphs = computed(() =>
+  splitLines(form.exactItemsText)
+    .map((line, idx) => ({ index: idx + 1, length: line.length }))
+    .filter((row) => row.length > 60),
+);
+const keywordLineMismatch = computed(() => {
+  if (!form.exactKeywordsText.trim()) return false;
+  const kwLines = splitLines(form.exactKeywordsText).length;
+  return exactLineCount.value > 0 && kwLines !== exactLineCount.value;
+});
 
 function onSplitSemanticClauses() {
   if (!form.exactItemsText.trim()) return;
@@ -91,7 +101,12 @@ function onSplitSemanticClauses() {
   }
   exactTextBeforeSplit.value = form.exactItemsText;
   form.exactItemsText = nextText;
-  ElMessage.success(`已按意群拆分为 ${clauses.length} 条短句，可直接微调或撤销`);
+  const hasExistingAnchors = Boolean(form.exactKeywordsText.trim() || form.speechCuesText.trim());
+  ElMessage.success(
+    hasExistingAnchors
+      ? `已拆分为 ${clauses.length} 条短句，建议重新点击「${form.mode === 'speech' ? 'AI 提取提词与锚点' : 'AI 提取关键词'}」对齐各段`
+      : `已按意群拆分为 ${clauses.length} 条短句，可直接微调或撤销`,
+  );
 }
 
 function parseKeywordsText(text: string): string[][] {
@@ -412,6 +427,14 @@ async function onSubmit() {
             :rows="7"
             placeholder="可直接粘贴一整段文字，再点右上角「按意群短句拆分」自动按短句分行"
           />
+          <el-alert
+            v-if="longParagraphs.length > 0"
+            :title="`第 ${longParagraphs.map((p) => `${p.index}（${p.length}字）`).join('、')} ${form.mode === 'speech' ? '段' : '条'}偏长，滚雪球记忆会较吃力，建议点击上方「按意群短句拆分」拆成短意群`"
+            type="warning"
+            show-icon
+            :closable="false"
+            style="margin-top: 8px"
+          />
         </el-form-item>
         <el-form-item>
           <template #label>
@@ -440,6 +463,14 @@ async function onSubmit() {
             type="textarea"
             :rows="4"
             placeholder="例如：&#10;赵万里 · 企业级应用开发 · 业务流程自动化&#10;Python · Java · Vue 3 · Docker · 大模型 API · Agent"
+          />
+          <el-alert
+            v-if="keywordLineMismatch"
+            :title="`当前锚点行数与上方${form.mode === 'speech' ? '段落' : '条目'}数（${exactLineCount} 行）不一致，建议重新点击「${form.mode === 'speech' ? 'AI 提取提词与锚点' : 'AI 提取关键词'}」对齐`"
+            type="info"
+            show-icon
+            :closable="false"
+            style="margin-top: 8px"
           />
         </el-form-item>
         <el-form-item

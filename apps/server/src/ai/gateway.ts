@@ -159,7 +159,7 @@ export class AiGateway {
           role: 'system',
           content: [
             '你是记忆锚点与演讲提词专家。给定按行拆分的待背诵/口述文本，请同时为每一行生成两套完全不同层级的辅助信息：',
-            '1) keywords（必讲评分锚点）：用于后台判定用户是否讲全要点，必须是该行原文中真实出现的「连续原文子串」（原样截取，禁止缩写或改写，例如原文「Agent 应用开发」提取「Agent」或「Agent 应用开发」，绝不能改写成「Agent开发」）。覆盖整行前中后全部核心要点：短句（≤25字）2-4 个，中等（26-60字）4-7 个，长段（>60字）6-10 个。',
+            '1) keywords（必讲评分锚点）：用于后台判定用户是否讲全要点，必须是该行原文中真实出现的「原子短词/连续原文子串」（单个词严格控制在 2-8 个字或 1-2 个英文术语，禁止把整句或 10 字以上的长短语当成一个锚点；禁止缩写或改写，例如原文「Agent 应用开发」提取「Agent」或「Agent 应用开发」，绝不能改写成「Agent开发」）。严禁在单个锚点内包含「和/与/及/以及/并/、」等并列连接词，必须拆成独立原子词（如「LangGraph 和 MCP」拆成「LangGraph」「MCP」，「人工审批和权限校验」拆成「人工审批」「权限校验」），以便口述时自然换词或调换语序不被误判。覆盖整行前中后核心要点：短句（≤30字）2-4 个，中等（31-60字）4-6 个，长段（>60字）6-9 个。',
             '2) cues（抽象结构提词）：用于练习时的提词器，只提示“这一段要讲哪几个逻辑维度”（2-4 个简短抽象标签，如「全栈语言」「工程部署」「AI 实践」「覆盖规模」），【绝对不能】直接剧透具体技术栈名称、具体数字、人名或原词答案！',
             '严格返回 JSON：{"keywords": [[...], ...], "cues": [[...], ...]}，两个数组长度都必须与输入 items 完全一致。',
           ].join('\n'),
@@ -193,12 +193,36 @@ export class AiGateway {
         }
       };
 
+      const trySplitCompound = (candidate: string): string[] | null => {
+        const sepRe = /(?:、|，|,|以及|并且|\s+and\s+|\s*&\s*|[和与及])/i;
+        if (!sepRe.test(candidate)) return null;
+        const parts = candidate
+          .split(sepRe)
+          .map((p) => p.trim())
+          .filter(Boolean);
+        if (parts.length < 2) return null;
+        const allMeaningfulAndVerbatim = parts.every((p) => {
+          const hasAscii = /[A-Za-z0-9]/.test(p);
+          if (!hasAscii && p.length < 2) return false;
+          const norm = normalizeExactText(p);
+          return Boolean(norm) && itemNorm.includes(norm);
+        });
+        return allMeaningfulAndVerbatim ? parts : null;
+      };
+
       for (const kw of row) {
         const trimmed = kw.trim();
         if (!trimmed) continue;
         const kwNorm = normalizeExactText(trimmed);
         if (kwNorm && itemNorm.includes(kwNorm)) {
-          pushIfValid(trimmed);
+          const atomicParts = trySplitCompound(trimmed);
+          if (atomicParts) {
+            for (const part of atomicParts) {
+              pushIfValid(part);
+            }
+          } else {
+            pushIfValid(trimmed);
+          }
         } else {
           // Repair paraphrased tokens like "Agent开发" -> extract verbatim sub-tokens (e.g. "Agent") present in original
           const subTokens = trimmed.match(/[A-Za-z0-9][A-Za-z0-9._+-]*|[\u4e00-\u9fa5]{2,}/g) ?? [];
