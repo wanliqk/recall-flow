@@ -31,6 +31,9 @@ const updateFsrs = ref(true);
 const lastSubmitRecorded = ref(true);
 
 const currentCard = computed(() => queue.value[currentIndex.value] ?? null);
+const currentDeckName = computed(
+  () => currentCard.value?.deckName ?? queue.value[0]?.deckName ?? '当前卡组',
+);
 const effectivePracticeOnly = computed(() => isSingleCardMode.value && !updateFsrs.value);
 const totalCount = computed(() => queue.value.length);
 const progressPercent = computed(() => {
@@ -87,6 +90,14 @@ onMounted(() => loadQueue(false));
 
 <template>
   <AppShell>
+    <el-breadcrumb v-if="deckId" separator="/" class="rf-breadcrumb">
+      <el-breadcrumb-item :to="{ path: '/decks' }">卡组管理</el-breadcrumb-item>
+      <el-breadcrumb-item :to="{ path: `/decks/${deckId}` }">
+        {{ currentDeckName }}
+      </el-breadcrumb-item>
+      <el-breadcrumb-item>{{ isSingleCardMode ? '单条复习' : '专项复习' }}</el-breadcrumb-item>
+    </el-breadcrumb>
+
     <div class="rf-review-head">
       <div>
         <h1>{{ isSingleCardMode ? '单条复习' : deckId ? '卡组专项复习' : '今日到期混刷' }}</h1>
@@ -235,6 +246,10 @@ onMounted(() => loadQueue(false));
 </template>
 
 <style scoped>
+.rf-breadcrumb {
+  margin-bottom: 12px;
+}
+
 .rf-review-head {
   display: flex;
   align-items: center;

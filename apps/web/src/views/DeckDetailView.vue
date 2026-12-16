@@ -84,11 +84,13 @@ onMounted(loadData);
 
 <template>
   <AppShell>
+    <el-breadcrumb separator="/" class="rf-breadcrumb">
+      <el-breadcrumb-item :to="{ path: '/decks' }">卡组管理</el-breadcrumb-item>
+      <el-breadcrumb-item>{{ deck?.name ?? '卡组详情' }}</el-breadcrumb-item>
+    </el-breadcrumb>
+
     <div class="rf-detail-head">
       <div>
-        <el-button text size="small" style="padding-left: 0" @click="router.push('/decks')">
-          ← 返回卡组列表
-        </el-button>
         <h1>{{ deck?.name ?? '卡组详情' }}</h1>
         <p v-if="deck">{{ deck.description || '暂无描述' }} · 共 {{ deck.cardCount }} 条，到期 {{ deck.dueCount }} 条</p>
       </div>
@@ -173,9 +175,13 @@ onMounted(loadData);
 </template>
 
 <style scoped>
+.rf-breadcrumb {
+  margin-bottom: 12px;
+}
+
 .rf-detail-head {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 16px;
@@ -183,7 +189,7 @@ onMounted(loadData);
 }
 
 .rf-detail-head h1 {
-  margin: 4px 0;
+  margin: 0 0 4px;
   font-size: 22px;
 }
 
