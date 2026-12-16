@@ -9,6 +9,7 @@ import {
   type FeynmanContent,
   type FlashcardContent,
   type SemanticQaContent,
+  type SpeechContent,
 } from '@recall-flow/shared';
 import { ElMessage } from 'element-plus';
 import { computed, reactive, ref, watch } from 'vue';
@@ -52,6 +53,7 @@ const form = reactive<{
   feynmanOutline: string;
   feynmanKeyPointsText: string;
   feynmanMaxFollowUps: number;
+  speechTargetDurationSec: number;
   notes: string;
 }>({
   mode: 'flashcard',
@@ -67,6 +69,7 @@ const form = reactive<{
   feynmanOutline: '',
   feynmanKeyPointsText: '',
   feynmanMaxFollowUps: 3,
+  speechTargetDurationSec: 60,
   notes: '',
 });
 
@@ -158,12 +161,18 @@ watch(
         form.semanticRefAnswer = c.referenceAnswer ?? '';
         form.semanticKeyPointsText = (c.keyPoints ?? []).join('\n');
         form.notes = c.notes ?? '';
-      } else {
+      } else if (card.mode === 'feynman') {
         const c = card.content as FeynmanContent;
         form.feynmanOutline = c.referenceOutline ?? '';
         form.feynmanKeyPointsText = (c.keyPoints ?? []).join('\n');
         form.feynmanMaxFollowUps = c.maxFollowUps ?? 3;
         form.notes = '';
+      } else {
+        const c = card.content as SpeechContent;
+        form.exactItemsText = (c.paragraphs ?? []).join('\n');
+        form.exactKeywordsText = (c.keywords ?? []).map((row) => row.join(' · ')).join('\n');
+        form.speechTargetDurationSec = c.targetDurationSec ?? 60;
+        form.notes = c.notes ?? '';
       }
     } else {
       form.mode = 'flashcard';
@@ -179,6 +188,7 @@ watch(
       form.feynmanOutline = '';
       form.feynmanKeyPointsText = '';
       form.feynmanMaxFollowUps = 3;
+      form.speechTargetDurationSec = 60;
       form.notes = '';
     }
   },
@@ -244,11 +254,29 @@ async function onSubmit() {
       keyPoints: splitLines(form.semanticKeyPointsText),
       ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
     };
-  } else {
+  } else if (form.mode === 'feynman') {
     content = {
       ...(form.feynmanOutline.trim() ? { referenceOutline: form.feynmanOutline.trim() } : {}),
       keyPoints: splitLines(form.feynmanKeyPointsText),
       maxFollowUps: form.feynmanMaxFollowUps,
+    };
+  } else {
+    const paragraphs = splitLines(form.exactItemsText);
+    if (paragraphs.length === 0) {
+      errorMessage.value = '口述讲稿至少需要填写一段内容（每行一段）';
+      return;
+    }
+    const rawKwRows = form.exactKeywordsText.trim()
+      ? parseKeywordsText(form.exactKeywordsText)
+      : [];
+    const keywords = rawKwRows.some((r) => r.length > 0)
+      ? paragraphs.map((_, idx) => rawKwRows[idx] ?? [])
+      : [];
+    content = {
+      paragraphs,
+      keywords,
+      targetDurationSec: form.speechTargetDurationSec,
+      ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
     };
   }
 
@@ -306,6 +334,7 @@ async function onSubmit() {
           <el-radio-button value="flashcard">闪卡</el-radio-button>
           <el-radio-button value="semantic_qa">面试问答</el-radio-button>
           <el-radio-button value="feynman">费曼口述</el-radio-button>
+          <el-radio-button value="speech">口述讲稿</el-radio-button>
         </el-radio-group>
       </el-form-item>
 
@@ -322,11 +351,17 @@ async function onSubmit() {
         />
       </el-form-item>
 
-      <template v-if="form.mode === 'exact'">
+      <template v-if="form.mode === 'exact' || form.mode === 'speech'">
         <el-form-item>
           <template #label>
             <div class="rf-exact-label-row">
-              <span>标准条目（每行一条 · 当前 {{ exactLineCount }} 条）</span>
+              <span>
+                {{
+                  form.mode === 'speech'
+                    ? `讲稿段落（每行一段 · 当前 ${exactLineCount} 段）`
+                    : `标准条目（每行一条 · 当前 ${exactLineCount} 条）`
+                }}
+              </span>
               <div class="rf-split-tools">
                 <el-select v-model="clauseTargetChars" size="small" style="width: 108px">
                   <el-option :value="22" label="较短 ~22字" />
@@ -363,7 +398,13 @@ async function onSubmit() {
         <el-form-item>
           <template #label>
             <div class="rf-exact-label-row">
-              <span>关键词锚点（可选，每行对应上方一条，用 · 或 、 分隔）</span>
+              <span>
+                {{
+                  form.mode === 'speech'
+                    ? '必讲关键词锚点（推荐用 AI 提取，口述时按锚点覆盖率判定，不卡“和”字）'
+                    : '关键词锚点（可选，每行对应上方一条，用 · 或 、 分隔）'
+                }}
+              </span>
               <el-button
                 size="small"
                 type="success"
@@ -380,15 +421,18 @@ async function onSubmit() {
             v-model="form.exactKeywordsText"
             type="textarea"
             :rows="4"
-            placeholder="例如：&#10;赵万里 · 自我介绍&#10;企业级 · 自动化 · 数字化"
+            placeholder="例如：&#10;赵万里 · 自我介绍&#10;Python · Java · Vue 3 · Docker"
           />
         </el-form-item>
-        <el-form-item label="顺序要求">
+        <el-form-item v-if="form.mode === 'exact'" label="顺序要求">
           <el-switch
             v-model="form.exactOrdered"
             active-text="严格按顺序"
             inactive-text="不限顺序"
           />
+        </el-form-item>
+        <el-form-item v-else label="目标口述时长（秒）">
+          <el-input-number v-model="form.speechTargetDurationSec" :min="15" :max="600" :step="15" />
         </el-form-item>
       </template>
 

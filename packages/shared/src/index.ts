@@ -6,3 +6,4 @@ export * from './schemas/review.js';
 export * from './schemas/ai.js';
 export * from './domain/exact.js';
 export * from './domain/cloze.js';
+export * from './domain/speech.js';

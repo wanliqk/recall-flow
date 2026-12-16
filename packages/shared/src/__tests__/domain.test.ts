@@ -3,6 +3,7 @@ import {
   computeExactLineDiff,
   judgeClozeAnswer,
   judgeExactAnswer,
+  judgeSpeechAnswer,
   normalizeExactText,
   parseClozeTemplate,
   splitTextIntoSemanticClauses,
@@ -116,5 +117,38 @@ describe('cloze parser and judge', () => {
       fullTextInput: '三次握手依次发送SYN SYNACK ACK',
     });
     expect(passFull.passed).toBe(true);
+  });
+});
+
+describe('speech presentation anchor judge', () => {
+  it('passes when all anchor keywords are spoken even if filler words like 和 are omitted', () => {
+    const paragraphs = [
+      '技术方面，我主要使用 Python、Java 和 Vue 3 进行全栈开发，熟悉 Docker 容器化部署。',
+      '基于 LangGraph 和 MCP 开发商户运营智能体，已覆盖六十家门店。',
+    ];
+    const keywords = [
+      ['Python', 'Java', 'Vue 3', 'Docker'],
+      ['LangGraph', 'MCP', '商户运营智能体', '六十家门店'],
+    ];
+
+    const res = judgeSpeechAnswer(
+      paragraphs,
+      keywords,
+      '技术上我主要用 python java vue3 做全栈，熟悉 docker 部署。项目上用 langgraph mcp 做了商户运营智能体，已经落地六十家门店。',
+    );
+    expect(res.passed).toBe(true);
+    expect(res.coverage).toBe(1);
+    expect(res.matchedCount).toBe(8);
+    expect(res.totalCount).toBe(8);
+  });
+
+  it('reports missed anchor keywords clearly and fails below threshold', () => {
+    const paragraphs = ['基于 LangGraph 和 MCP 开发商户运营智能体，已覆盖六十家门店。'];
+    const keywords = [['LangGraph', 'MCP', '商户运营智能体', '六十家门店']];
+
+    const res = judgeSpeechAnswer(paragraphs, keywords, '我基于 LangGraph 做了智能体平台');
+    expect(res.passed).toBe(false);
+    expect(res.paragraphResults[0]?.matchedKeywords).toEqual(['LangGraph']);
+    expect(res.paragraphResults[0]?.missedKeywords).toEqual(['MCP', '商户运营智能体', '六十家门店']);
   });
 });

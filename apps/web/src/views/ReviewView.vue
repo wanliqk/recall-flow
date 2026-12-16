@@ -11,6 +11,7 @@ import ExactStudy from '@/components/review/ExactStudy.vue';
 import FeynmanStudy from '@/components/review/FeynmanStudy.vue';
 import FlashcardStudy from '@/components/review/FlashcardStudy.vue';
 import SemanticQaStudy from '@/components/review/SemanticQaStudy.vue';
+import SpeechStudy from '@/components/review/SpeechStudy.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -134,6 +135,11 @@ onMounted(() => loadQueue(false));
       />
       <FeynmanStudy
         v-else-if="currentCard.mode === 'feynman'"
+        :card="currentCard"
+        @completed="handleCardCompleted"
+      />
+      <SpeechStudy
+        v-else-if="currentCard.mode === 'speech'"
         :card="currentCard"
         @completed="handleCardCompleted"
       />

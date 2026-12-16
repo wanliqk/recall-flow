@@ -220,4 +220,61 @@ describe('M2 decks, cards, mixed review queue, and transactional FSRS submission
     expect(remainingCards.items).toHaveLength(1);
     expect(remainingCards.items[0].id).toBe(exactCard.id);
   });
+
+  it('supports speech mode with anchor-keyword coverage tolerance and FSRS scheduling', async () => {
+    const deck = (
+      await (
+        await app.request('/api/decks', {
+          method: 'POST',
+          headers: authHeaders(true),
+          body: JSON.stringify({ name: '面试口述' }),
+        })
+      ).json()
+    ).deck;
+
+    const speechCard = (
+      await (
+        await app.request('/api/cards', {
+          method: 'POST',
+          headers: authHeaders(true),
+          body: JSON.stringify({
+            deckId: deck.id,
+            mode: 'speech',
+            title: '1 分钟自我介绍',
+            prompt: '流畅口述自我介绍核心要点',
+            content: {
+              paragraphs: [
+                '技术方面，我主要使用 Python、Java 和 Vue 3 进行全栈开发。',
+                '独立开发了商户运营智能体，覆盖六十家门店。',
+              ],
+              keywords: [
+                ['Python', 'Java', 'Vue 3'],
+                ['商户运营智能体', '六十家门店'],
+              ],
+              targetDurationSec: 60,
+            },
+          }),
+        })
+      ).json()
+    ).card;
+
+    // Spoken naturally without "和" -> 100% anchor coverage -> Good (3)
+    const submitRes = await (
+      await app.request('/api/review/submit', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          cardId: speechCard.id,
+          mode: 'speech',
+          userSpeech: '技术上我主要用 python java vue3 做开发，还独立做了商户运营智能体，上线覆盖六十家门店。',
+        }),
+      })
+    ).json();
+
+    expect(submitRes.recorded).toBe(true);
+    expect(submitRes.passed).toBe(true);
+    expect(submitRes.rating).toBe(3);
+    expect(submitRes.judgeResult.coverage).toBe(1);
+    expect(submitRes.schedule.reps).toBe(1);
+  });
 });

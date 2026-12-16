@@ -111,6 +111,7 @@ onMounted(loadData);
         <el-option label="闪卡" value="flashcard" />
         <el-option label="面试问答" value="semantic_qa" />
         <el-option label="费曼口述" value="feynman" />
+        <el-option label="口述讲稿" value="speech" />
       </el-select>
 
       <el-input

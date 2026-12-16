@@ -100,6 +100,14 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
   }),
+  z.object({
+    cardId: z.string().min(1),
+    mode: z.literal('speech'),
+    userSpeech: z.string().trim().min(1, '请先口述或输入你的讲稿内容').max(12000),
+    ratingOverride: FsrsRatingSchema.optional(),
+    durationMs: z.number().int().min(0).optional(),
+    hintLevelUsed: z.number().int().min(0).max(3).default(0),
+  }),
 ]);
 
 export type SubmitReviewRequest = z.infer<typeof SubmitReviewRequestSchema>;
@@ -114,7 +122,7 @@ export interface SubmitReviewResponse {
   retryable?: boolean;
   reviewLogId?: string;
   cardId: string;
-  mode: 'exact' | 'cloze' | 'flashcard' | 'semantic_qa' | 'feynman';
+  mode: 'exact' | 'cloze' | 'flashcard' | 'semantic_qa' | 'feynman' | 'speech';
   passed: boolean;
   rating: 1 | 2 | 3 | 4 | null;
   judgeResult: unknown;

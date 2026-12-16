@@ -19,6 +19,7 @@ export const MODE_LABELS: Record<CardMode, string> = {
   flashcard: '闪卡',
   semantic_qa: '面试问答',
   feynman: '费曼口述',
+  speech: '口述讲稿',
 };
 
 export const RATING_LABELS: Record<number, string> = {

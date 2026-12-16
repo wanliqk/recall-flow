@@ -4,6 +4,7 @@ import {
   SubmitReviewRequestSchema,
   judgeClozeAnswer,
   judgeExactAnswer,
+  judgeSpeechAnswer,
   normalizeExactText,
   parseCardContent,
   type ClozeContent,
@@ -13,6 +14,7 @@ import {
   type ReviewStatsResponse,
   type SemanticJudgeResult,
   type SemanticQaContent,
+  type SpeechContent,
   type SubmitReviewResponse,
 } from '@recall-flow/shared';
 import { and, asc, desc, eq, gte, lte, sql } from 'drizzle-orm';
@@ -222,6 +224,18 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
         passed = false;
         rawRating = 1;
       }
+    } else if (parsed.mode === 'speech') {
+      const content = parseCardContent('speech', JSON.parse(row.card.contentJson)) as SpeechContent;
+      const result = judgeSpeechAnswer(content.paragraphs, content.keywords, parsed.userSpeech);
+      passed = result.passed;
+      if (result.coverage >= 0.999) {
+        rawRating = parsed.ratingOverride ?? 3;
+      } else if (result.passed) {
+        rawRating = 2;
+      } else {
+        rawRating = 1;
+      }
+      judgeResult = result;
     } else {
       // feynman mode final submission
       rawRating = parsed.rating;
