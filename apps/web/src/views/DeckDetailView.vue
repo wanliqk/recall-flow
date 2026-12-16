@@ -146,6 +146,14 @@ onMounted(loadData);
             <span class="rf-card-reps">已复习 {{ card.schedule.reps }} 次</span>
           </div>
           <div>
+            <el-button
+              size="small"
+              text
+              type="primary"
+              @click="router.push({ path: `/decks/${deckId}/review`, query: { cardId: card.id } })"
+            >
+              复习
+            </el-button>
             <el-button size="small" text @click="openEdit(card)">编辑</el-button>
             <el-button size="small" text type="danger" @click="onDelete(card)">删除</el-button>
           </div>

@@ -44,12 +44,36 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
   router.use('*', requireAuth, requireCsrf);
 
   router.get('/queue', (c) => {
+    const cardId = c.req.query('cardId');
     const deckId = c.req.query('deckId');
     const modeQuery = c.req.query('mode');
     const includeAll = c.req.query('includeAll') === 'true';
     const limitRaw = Number.parseInt(c.req.query('limit') ?? '50', 10);
     const limit = Number.isNaN(limitRaw) ? 50 : Math.min(Math.max(limitRaw, 1), 200);
     const nowMs = Date.now();
+
+    if (cardId) {
+      const row = db
+        .select({
+          card: cards,
+          schedule: cardSchedules,
+          deckName: decks.name,
+        })
+        .from(cards)
+        .innerJoin(cardSchedules, eq(cardSchedules.cardId, cards.id))
+        .innerJoin(decks, eq(decks.id, cards.deckId))
+        .where(eq(cards.id, cardId))
+        .get();
+
+      if (!row) {
+        throw new AppError(404, 'NOT_FOUND', '复习条目不存在');
+      }
+
+      return c.json({
+        items: [serializeCardRow(row)],
+        totalDue: row.schedule.due <= nowMs ? 1 : 0,
+      });
+    }
 
     const conditions = [eq(cards.suspended, false), eq(decks.archived, false)];
     if (!includeAll) {
@@ -247,6 +271,31 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
     }
 
     const rating = applyHintRatingCap(rawRating, parsed.hintLevelUsed);
+
+    if (parsed.practiceOnly) {
+      const practiceResponse: SubmitReviewResponse = {
+        recorded: false,
+        cardId: row.card.id,
+        mode: parsed.mode,
+        passed,
+        rating,
+        judgeResult,
+        schedule: {
+          cardId: currentSchedule.cardId,
+          due: currentSchedule.due,
+          stability: currentSchedule.stability,
+          difficulty: currentSchedule.difficulty,
+          elapsedDays: currentSchedule.elapsedDays,
+          scheduledDays: currentSchedule.scheduledDays,
+          reps: currentSchedule.reps,
+          lapses: currentSchedule.lapses,
+          state: currentSchedule.state,
+          lastReview: currentSchedule.lastReview,
+          updatedAt: currentSchedule.updatedAt,
+        },
+      };
+      return c.json(practiceResponse);
+    }
 
     const now = new Date();
     const nowMs = now.getTime();

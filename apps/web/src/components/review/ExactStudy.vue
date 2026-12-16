@@ -14,6 +14,7 @@ import SpeechInputButton from '@/components/SpeechInputButton.vue';
 
 const props = defineProps<{
   card: CardDto;
+  practiceOnly?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -271,6 +272,7 @@ async function submitTextToServer(textToSubmit: string) {
       userText: textToSubmit,
       durationMs: Date.now() - startedAt.value,
       hintLevelUsed: effectiveHintLevel.value,
+      ...(props.practiceOnly ? { practiceOnly: true } : {}),
     });
     result.value = res;
   } catch (err) {
@@ -649,8 +651,12 @@ function diffTokenTitle(type: 'equal' | 'missing' | 'extra'): string {
       <el-alert
         :title="
           result.passed
-            ? `全部命中（${judgeResult.matchedCount}/${judgeResult.totalCount}），排期已推进！`
-            : `命中 ${judgeResult.matchedCount}/${judgeResult.totalCount}，已标记为重来 (Again)`
+            ? result.recorded
+              ? `全部命中（${judgeResult.matchedCount}/${judgeResult.totalCount}），排期已推进！`
+              : `全部命中（${judgeResult.matchedCount}/${judgeResult.totalCount}）— 仅练习，未更新 FSRS 排期`
+            : result.recorded
+              ? `命中 ${judgeResult.matchedCount}/${judgeResult.totalCount}，已标记为重来 (Again)`
+              : `命中 ${judgeResult.matchedCount}/${judgeResult.totalCount} — 仅练习，未计错`
         "
         :type="result.passed ? 'success' : 'error'"
         show-icon

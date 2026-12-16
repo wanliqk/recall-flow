@@ -14,6 +14,7 @@ import SpeechInputButton from '@/components/SpeechInputButton.vue';
 
 const props = defineProps<{
   card: CardDto;
+  practiceOnly?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -279,6 +280,7 @@ async function submitOfficialBlindToServer(text: string) {
       userSpeech: text,
       durationMs: elapsedSec.value > 0 ? elapsedSec.value * 1000 : Date.now() - startedAt.value,
       hintLevelUsed: hintLevelUsed.value,
+      ...(props.practiceOnly ? { practiceOnly: true } : {}),
     });
     result.value = res;
   } catch (err) {
@@ -654,8 +656,12 @@ function submitBlindChunkPassedToFsrs() {
       <el-alert
         :title="
           result.passed
-            ? `脱稿口述过关！要点覆盖率 ${Math.round(judgeResult.coverage * 100)}%（${judgeResult.matchedCount}/${judgeResult.totalCount}），排期已推进`
-            : `要点覆盖率 ${Math.round(judgeResult.coverage * 100)}%（${judgeResult.matchedCount}/${judgeResult.totalCount}），遗漏要点较多，已标记为重来 (Again)`
+            ? result.recorded
+              ? `脱稿口述过关！要点覆盖率 ${Math.round(judgeResult.coverage * 100)}%（${judgeResult.matchedCount}/${judgeResult.totalCount}），排期已推进`
+              : `脱稿口述过关！要点覆盖率 ${Math.round(judgeResult.coverage * 100)}%（${judgeResult.matchedCount}/${judgeResult.totalCount}）— 仅练习，未更新 FSRS 排期`
+            : result.recorded
+              ? `要点覆盖率 ${Math.round(judgeResult.coverage * 100)}%（${judgeResult.matchedCount}/${judgeResult.totalCount}），遗漏要点较多，已标记为重来 (Again)`
+              : `要点覆盖率 ${Math.round(judgeResult.coverage * 100)}%（${judgeResult.matchedCount}/${judgeResult.totalCount}）— 仅练习，未计错`
         "
         :type="result.passed ? 'success' : 'error'"
         show-icon

@@ -16,6 +16,7 @@ import SpeechInputButton from '@/components/SpeechInputButton.vue';
 
 const props = defineProps<{
   card: CardDto;
+  practiceOnly?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -106,6 +107,7 @@ async function commitRating(rating: FsrsRating) {
       turns: history.value,
       durationMs: Date.now() - startedAt.value,
       hintLevelUsed: hintLevelUsed.value,
+      ...(props.practiceOnly ? { practiceOnly: true } : {}),
     });
     emit('completed', res);
   } catch (err) {
@@ -218,7 +220,11 @@ async function commitRating(rating: FsrsRating) {
       />
 
       <div class="rf-rating-hint">
-        确认本次掌握评级并推进 FSRS 排期（AI 建议评级已高亮）：
+        {{
+          practiceOnly
+            ? '仅练习模式：确认掌握评级不会更新 FSRS 排期（AI 建议评级已高亮）：'
+            : '确认本次掌握评级并推进 FSRS 排期（AI 建议评级已高亮）：'
+        }}
       </div>
       <div class="rf-rating-grid">
         <el-button

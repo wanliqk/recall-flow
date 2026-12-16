@@ -13,6 +13,7 @@ import SpeechInputButton from '@/components/SpeechInputButton.vue';
 
 const props = defineProps<{
   card: CardDto;
+  practiceOnly?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -67,10 +68,11 @@ async function onSubmit() {
       userAnswer: userAnswer.value,
       durationMs: Date.now() - startedAt.value,
       hintLevelUsed: hintLevelUsed.value,
+      ...(props.practiceOnly ? { practiceOnly: true } : {}),
     });
 
     // Critical rule: unverifiable / AI failure does NOT record an error; keep answer & allow retry
-    if (!res.recorded) {
+    if (res.retryable || (!res.recorded && !props.practiceOnly)) {
       const jr = res.judgeResult as SemanticJudgeResult | undefined;
       unrecordedNotice.value =
         jr?.feedback ?? 'AI 暂时无法可靠判定，本次不记错，你的答案已保留，可直接重试。';
@@ -152,6 +154,9 @@ function verdictMeta(verdict?: string): { label: string; type: 'success' | 'warn
         style="margin-bottom: 14px"
       />
 
+      <div v-if="!result.recorded" style="margin-bottom: 10px">
+        <el-tag size="small" type="info" effect="plain">仅练习模式：未更新 FSRS 排期</el-tag>
+      </div>
       <div v-if="judgeResult.shortCircuited" style="margin-bottom: 10px">
         <el-tag size="small" type="success" effect="plain">本地规则精确短路命中（零 AI 延迟）</el-tag>
       </div>

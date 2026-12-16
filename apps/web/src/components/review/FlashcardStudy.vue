@@ -13,6 +13,7 @@ import SpeechInputButton from '@/components/SpeechInputButton.vue';
 
 const props = defineProps<{
   card: CardDto;
+  practiceOnly?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -54,6 +55,7 @@ async function rate(rating: FsrsRating) {
       rating,
       durationMs: Date.now() - startedAt.value,
       hintLevelUsed: hintLevelUsed.value,
+      ...(props.practiceOnly ? { practiceOnly: true } : {}),
     });
     emit('completed', res);
   } catch (err) {
@@ -115,7 +117,13 @@ async function rate(rating: FsrsRating) {
         style="margin-bottom: 12px"
       />
 
-      <div class="rf-rating-hint">请根据回忆质量自评（同步更新 FSRS 下次复习时间）：</div>
+      <div class="rf-rating-hint">
+        {{
+          practiceOnly
+            ? '仅练习模式：完成自评不会更新 FSRS 下次复习时间：'
+            : '请根据回忆质量自评（同步更新 FSRS 下次复习时间）：'
+        }}
+      </div>
       <div class="rf-rating-grid">
         <el-button type="danger" plain :loading="submitting" @click="rate(1)">
           重来 (Again)

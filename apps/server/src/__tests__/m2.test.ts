@@ -276,5 +276,39 @@ describe('M2 decks, cards, mixed review queue, and transactional FSRS submission
     expect(submitRes.rating).toBe(3);
     expect(submitRes.judgeResult.coverage).toBe(1);
     expect(submitRes.schedule.reps).toBe(1);
+
+    // Single-card queue fetches the card even when it is no longer due
+    const singleQueue = await (
+      await app.request(`/api/review/queue?cardId=${speechCard.id}`, {
+        headers: authHeaders(),
+      })
+    ).json();
+    expect(singleQueue.items).toHaveLength(1);
+    expect(singleQueue.items[0].id).toBe(speechCard.id);
+    expect(singleQueue.totalDue).toBe(0);
+
+    // Submitting in practiceOnly mode returns judge result without mutating FSRS schedule or logs
+    const beforeDue = submitRes.schedule.due;
+    const practiceRes = await (
+      await app.request('/api/review/submit', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          cardId: speechCard.id,
+          mode: 'speech',
+          userSpeech: '只讲了一句 python',
+          practiceOnly: true,
+        }),
+      })
+    ).json();
+    expect(practiceRes.recorded).toBe(false);
+    expect(practiceRes.passed).toBe(false);
+    expect(practiceRes.schedule.reps).toBe(1);
+    expect(practiceRes.schedule.due).toBe(beforeDue);
+
+    const statsAfterPractice = await (
+      await app.request('/api/review/stats', { headers: authHeaders() })
+    ).json();
+    expect(statsAfterPractice.reviewedTodayCount).toBe(1);
   });
 });

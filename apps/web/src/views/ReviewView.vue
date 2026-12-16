@@ -17,14 +17,21 @@ const route = useRoute();
 const router = useRouter();
 
 const deckId = computed(() => (route.params.id ? String(route.params.id) : undefined));
+const cardId = computed(() =>
+  typeof route.query.cardId === 'string' && route.query.cardId ? route.query.cardId : undefined,
+);
+const isSingleCardMode = computed(() => Boolean(cardId.value));
 const queue = ref<CardDto[]>([]);
 const currentIndex = ref(0);
 const loading = ref(false);
 const errorMessage = ref('');
 const completedCount = ref(0);
 const includeAllMode = ref(false);
+const updateFsrs = ref(true);
+const lastSubmitRecorded = ref(true);
 
 const currentCard = computed(() => queue.value[currentIndex.value] ?? null);
+const effectivePracticeOnly = computed(() => isSingleCardMode.value && !updateFsrs.value);
 const totalCount = computed(() => queue.value.length);
 const progressPercent = computed(() => {
   if (totalCount.value === 0) return 100;
@@ -37,12 +44,19 @@ async function loadQueue(includeAll = false) {
   includeAllMode.value = includeAll;
   try {
     const res = await fetchReviewQueue({
+      cardId: cardId.value,
       deckId: deckId.value,
       includeAll,
     });
     queue.value = res.items;
     currentIndex.value = 0;
     completedCount.value = 0;
+    if (cardId.value && res.items[0]) {
+      // Auto-select default based on due status: due/new -> update FSRS, not yet due -> practice only
+      updateFsrs.value = res.items[0].schedule.due <= Date.now();
+    } else {
+      updateFsrs.value = true;
+    }
   } catch (err) {
     errorMessage.value = err instanceof ApiClientError ? err.message : '加载复习队列失败';
   } finally {
@@ -52,17 +66,22 @@ async function loadQueue(includeAll = false) {
 
 function handleCardCompleted(res: SubmitReviewResponse) {
   completedCount.value += 1;
+  lastSubmitRecorded.value = res.recorded;
   if (res.mode === 'flashcard') {
-    ElMessage.success(
-      res.schedule.scheduledDays > 0
-        ? `已记录，下次复习在 ${res.schedule.scheduledDays} 天后`
-        : '已记录复习进度',
-    );
+    if (!res.recorded) {
+      ElMessage.success('已完成练习（未更新 FSRS 排期）');
+    } else {
+      ElMessage.success(
+        res.schedule.scheduledDays > 0
+          ? `已记录，下次复习在 ${res.schedule.scheduledDays} 天后`
+          : '已记录复习进度',
+      );
+    }
   }
   currentIndex.value += 1;
 }
 
-watch(deckId, () => loadQueue(false));
+watch([deckId, cardId], () => loadQueue(false));
 onMounted(() => loadQueue(false));
 </script>
 
@@ -70,20 +89,44 @@ onMounted(() => loadQueue(false));
   <AppShell>
     <div class="rf-review-head">
       <div>
-        <h1>{{ deckId ? '卡组专项复习' : '今日到期混刷' }}</h1>
+        <h1>{{ isSingleCardMode ? '单条复习' : deckId ? '卡组专项复习' : '今日到期混刷' }}</h1>
         <p>
           {{
-            deckId
-              ? '按 FSRS 排期顺序复习当前卡组条目'
-              : '跨卡组、跨模式连续复习今日所有到期条目'
+            isSingleCardMode
+              ? updateFsrs
+                ? '正式复习模式：提交后将同步更新 FSRS 排期'
+                : '仅练习模式：提交后仅做判定反馈，不改动 FSRS 排期'
+              : deckId
+                ? '按 FSRS 排期顺序复习当前卡组条目'
+                : '跨卡组、跨模式连续复习今日所有到期条目'
           }}
         </p>
       </div>
       <div class="rf-head-actions">
-        <el-button size="small" :loading="loading" @click="loadQueue(includeAllMode)">
+        <div v-if="isSingleCardMode && currentCard" class="rf-fsrs-switch">
+          <el-switch
+            v-model="updateFsrs"
+            size="small"
+            active-text="更新 FSRS"
+            inactive-text="仅练习"
+          />
+        </div>
+        <el-button
+          v-if="!isSingleCardMode"
+          size="small"
+          :loading="loading"
+          @click="loadQueue(includeAllMode)"
+        >
           刷新队列
         </el-button>
-        <el-button size="small" type="primary" plain @click="router.push('/decks')">
+        <el-button
+          v-if="isSingleCardMode"
+          size="small"
+          @click="router.push(deckId ? `/decks/${deckId}` : '/decks')"
+        >
+          返回卡组
+        </el-button>
+        <el-button v-else size="small" type="primary" plain @click="router.push('/decks')">
           管理卡组
         </el-button>
       </div>
@@ -116,31 +159,37 @@ onMounted(() => loadQueue(false));
       <ExactStudy
         v-if="currentCard.mode === 'exact'"
         :card="currentCard"
+        :practice-only="effectivePracticeOnly"
         @completed="handleCardCompleted"
       />
       <ClozeStudy
         v-else-if="currentCard.mode === 'cloze'"
         :card="currentCard"
+        :practice-only="effectivePracticeOnly"
         @completed="handleCardCompleted"
       />
       <FlashcardStudy
         v-else-if="currentCard.mode === 'flashcard'"
         :card="currentCard"
+        :practice-only="effectivePracticeOnly"
         @completed="handleCardCompleted"
       />
       <SemanticQaStudy
         v-else-if="currentCard.mode === 'semantic_qa'"
         :card="currentCard"
+        :practice-only="effectivePracticeOnly"
         @completed="handleCardCompleted"
       />
       <FeynmanStudy
         v-else-if="currentCard.mode === 'feynman'"
         :card="currentCard"
+        :practice-only="effectivePracticeOnly"
         @completed="handleCardCompleted"
       />
       <SpeechStudy
         v-else-if="currentCard.mode === 'speech'"
         :card="currentCard"
+        :practice-only="effectivePracticeOnly"
         @completed="handleCardCompleted"
       />
     </el-card>
@@ -148,17 +197,37 @@ onMounted(() => loadQueue(false));
     <el-card v-else shadow="never">
       <el-result
         icon="success"
-        :title="completedCount > 0 ? '本轮复习已完成！' : '今日暂无到期条目'"
+        :title="
+          completedCount > 0
+            ? isSingleCardMode
+              ? lastSubmitRecorded
+                ? '单条复习已完成！'
+                : '单条练习已完成！'
+              : '本轮复习已完成！'
+            : '今日暂无到期条目'
+        "
         :sub-title="
           completedCount > 0
-            ? `本次共完成 ${completedCount} 条复习，FSRS 排期已全部更新。`
+            ? isSingleCardMode
+              ? lastSubmitRecorded
+                ? '本次结果已记录，FSRS 排期已更新。'
+                : '本次为仅练习模式，未改动 FSRS 排期。'
+              : `本次共完成 ${completedCount} 条复习，FSRS 排期已全部更新。`
             : '可以前往卡组管理新建条目，或对单个卡组开启全量练习。'
         "
       >
         <template #extra>
-          <el-button type="primary" @click="router.push('/decks')">前往卡组管理</el-button>
-          <el-button v-if="deckId" @click="loadQueue(true)">全量练习本卡组</el-button>
-          <el-button @click="loadQueue(false)">重新检查到期</el-button>
+          <template v-if="isSingleCardMode">
+            <el-button type="primary" @click="loadQueue(false)">再练一遍</el-button>
+            <el-button @click="router.push(deckId ? `/decks/${deckId}` : '/decks')">
+              返回卡组
+            </el-button>
+          </template>
+          <template v-else>
+            <el-button type="primary" @click="router.push('/decks')">前往卡组管理</el-button>
+            <el-button v-if="deckId" @click="loadQueue(true)">全量练习本卡组</el-button>
+            <el-button @click="loadQueue(false)">重新检查到期</el-button>
+          </template>
         </template>
       </el-result>
     </el-card>
@@ -188,7 +257,18 @@ onMounted(() => loadQueue(false));
 
 .rf-head-actions {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rf-fsrs-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  background: #f9fafb;
+  border: 1px solid var(--rf-border);
+  border-radius: 6px;
 }
 
 .rf-progress-row {

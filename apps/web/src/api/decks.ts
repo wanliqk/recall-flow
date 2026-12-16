@@ -91,12 +91,14 @@ export function deleteCard(id: string) {
 
 // Review
 export function fetchReviewQueue(params?: {
+  cardId?: string;
   deckId?: string;
   mode?: CardMode;
   includeAll?: boolean;
   limit?: number;
 }) {
   const sp = new URLSearchParams();
+  if (params?.cardId) sp.set('cardId', params.cardId);
   if (params?.deckId) sp.set('deckId', params.deckId);
   if (params?.mode) sp.set('mode', params.mode);
   if (params?.includeAll) sp.set('includeAll', 'true');

@@ -66,6 +66,7 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     ratingOverride: FsrsRatingSchema.optional(),
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
+    practiceOnly: z.boolean().optional(),
   }),
   z.object({
     cardId: z.string().min(1),
@@ -75,6 +76,7 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     ratingOverride: FsrsRatingSchema.optional(),
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
+    practiceOnly: z.boolean().optional(),
   }),
   z.object({
     cardId: z.string().min(1),
@@ -82,6 +84,7 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     rating: FsrsRatingSchema,
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
+    practiceOnly: z.boolean().optional(),
   }),
   z.object({
     cardId: z.string().min(1),
@@ -90,6 +93,7 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     ratingOverride: FsrsRatingSchema.optional(),
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
+    practiceOnly: z.boolean().optional(),
   }),
   z.object({
     cardId: z.string().min(1),
@@ -99,6 +103,7 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     turns: z.array(FeynmanTurnSchema).max(20).default([]),
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
+    practiceOnly: z.boolean().optional(),
   }),
   z.object({
     cardId: z.string().min(1),
@@ -107,6 +112,7 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     ratingOverride: FsrsRatingSchema.optional(),
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
+    practiceOnly: z.boolean().optional(),
   }),
 ]);
 
