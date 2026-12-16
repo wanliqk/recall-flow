@@ -185,10 +185,12 @@ function startChunkPractice(stage: 'practice_current' | 'practice_cumulative') {
 }
 
 function checkChunkSpeech() {
+  // Chunk snowball practice requires 100% anchor coverage before advancing
   chunkJudgeResult.value = judgeSpeechAnswer(
     chunkTargetParagraphs.value,
     chunkTargetKeywords.value,
     chunkSpeechText.value,
+    { passThreshold: 1 },
   );
 }
 
@@ -397,8 +399,8 @@ function submitBlindChunkPassedToFsrs() {
         <el-alert
           :title="
             chunkJudgeResult.passed
-              ? `要点覆盖 ${Math.round(chunkJudgeResult.coverage * 100)}%（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}），本阶段通过！`
-              : `要点覆盖 ${Math.round(chunkJudgeResult.coverage * 100)}%（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}），请记住漏讲锚点后隐藏原文重讲`
+              ? `要点 100% 命中（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}），本阶段通过！`
+              : `要点覆盖 ${Math.round(chunkJudgeResult.coverage * 100)}%（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}）— 分段练习需 100% 命中，请记住漏讲锚点后隐藏参考重讲`
           "
           :type="chunkJudgeResult.passed ? 'success' : 'warning'"
           show-icon

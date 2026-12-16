@@ -46,7 +46,10 @@ export function judgeSpeechAnswer(
   paragraphs: string[],
   keywords: string[][] = [],
   userSpeech: string,
+  options?: { passThreshold?: number },
 ): SpeechJudgeResult {
+  const passThreshold = options?.passThreshold ?? 0.9;
+  const fallbackThreshold = options?.passThreshold ?? 0.75;
   const normalizedSpoken = normalizeExactText(userSpeech);
   const hasAnyKeywords = paragraphs.some((_, idx) => (keywords[idx] ?? []).length > 0);
 
@@ -79,7 +82,7 @@ export function judgeSpeechAnswer(
         matchedKeywords,
         missedKeywords,
         coverage,
-        passed: coverage >= 0.8,
+        passed: coverage >= passThreshold,
       };
     }
 
@@ -91,14 +94,14 @@ export function judgeSpeechAnswer(
       matchedKeywords: [],
       missedKeywords: [],
       coverage,
-      passed: coverage >= 0.75,
+      passed: coverage >= fallbackThreshold,
     };
   });
 
   if (hasAnyKeywords && totalAnchors > 0) {
     const coverage = matchedAnchors / totalAnchors;
     return {
-      passed: coverage >= 0.8,
+      passed: coverage >= passThreshold,
       coverage,
       matchedCount: matchedAnchors,
       totalCount: totalAnchors,
@@ -114,7 +117,7 @@ export function judgeSpeechAnswer(
       : 0;
 
   return {
-    passed: avgCoverage >= 0.75,
+    passed: avgCoverage >= fallbackThreshold,
     coverage: avgCoverage,
     matchedCount: passedParagraphs,
     totalCount: paragraphResults.length,

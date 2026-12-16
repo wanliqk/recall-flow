@@ -149,13 +149,23 @@ describe('speech presentation anchor judge', () => {
     expect(res.totalCount).toBe(8);
   });
 
-  it('reports missed anchor keywords clearly and fails below threshold', () => {
-    const paragraphs = ['基于 LangGraph 和 MCP 开发商户运营智能体，已覆盖六十家门店。'];
-    const keywords = [['LangGraph', 'MCP', '商户运营智能体', '六十家门店']];
+  it('enforces 90% threshold for full speech and 100% threshold for chunk practice', () => {
+    const paragraphs = ['十个要点测试'];
+    const keywords = [['一', '二', '三', '四', '五', '六', '七', '八', '九', '十']];
 
-    const res = judgeSpeechAnswer(paragraphs, keywords, '我基于 LangGraph 做了智能体平台');
-    expect(res.passed).toBe(false);
-    expect(res.paragraphResults[0]?.matchedKeywords).toEqual(['LangGraph']);
-    expect(res.paragraphResults[0]?.missedKeywords).toEqual(['MCP', '商户运营智能体', '六十家门店']);
+    // 9/10 = 90% -> passes full speech
+    const ninety = judgeSpeechAnswer(paragraphs, keywords, '一二三四五六七八九');
+    expect(ninety.passed).toBe(true);
+    expect(ninety.coverage).toBeCloseTo(0.9);
+
+    // 8/10 = 80% -> fails full speech (< 90%)
+    const eighty = judgeSpeechAnswer(paragraphs, keywords, '一二三四五六七八');
+    expect(eighty.passed).toBe(false);
+
+    // 9/10 -> fails chunk practice (passThreshold = 1)
+    const chunkMiss = judgeSpeechAnswer(paragraphs, keywords, '一二三四五六七八九', {
+      passThreshold: 1,
+    });
+    expect(chunkMiss.passed).toBe(false);
   });
 });
