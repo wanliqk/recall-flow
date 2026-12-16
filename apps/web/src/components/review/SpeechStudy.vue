@@ -284,8 +284,8 @@ function submitBlindChunkPassedToFsrs() {
       <div class="rf-cue-toggle">
         <span class="rf-cue-label">提词器：</span>
         <el-radio-group v-model="cueMode" size="small" :disabled="Boolean(result)">
-          <el-radio-button value="off">脱稿（正式考核）</el-radio-button>
-          <el-radio-button value="structure">结构提词（仅练习）</el-radio-button>
+          <el-radio-button value="off">关闭</el-radio-button>
+          <el-radio-button value="structure">结构提词</el-radio-button>
         </el-radio-group>
       </div>
 
@@ -389,7 +389,28 @@ function submitBlindChunkPassedToFsrs() {
         <div class="rf-input-toolbar">
           <SpeechInputButton @transcript="appendChunkSpeech" />
           <div class="rf-chunk-actions">
-            <el-button size="small" @click="resetChunk">看一眼原文</el-button>
+            <el-popover
+              placement="top"
+              trigger="hover"
+              :width="400"
+              popper-class="rf-peek-popover"
+            >
+              <template #reference>
+                <el-button size="small">看一眼原文</el-button>
+              </template>
+              <div class="rf-peek-content">
+                <div
+                  v-for="(para, idx) in chunkTargetParagraphs"
+                  :key="idx"
+                  class="rf-peek-para"
+                >
+                  <span class="rf-peek-num">
+                    {{ (chunkStage === 'practice_current' ? chunkIndex : 0) + idx + 1 }}.
+                  </span>
+                  <span>{{ para }}</span>
+                </div>
+              </div>
+            </el-popover>
             <el-button size="small" type="primary" @click="checkChunkSpeech">核对要点</el-button>
           </div>
         </div>
@@ -558,7 +579,7 @@ function submitBlindChunkPassedToFsrs() {
           :rows="6"
           :placeholder="
             cueMode === 'structure'
-              ? '看着上方抽象结构提词练习口述（仅本地自测，熟练后请切到「脱稿」正式考核）'
+              ? '看着上方抽象结构提词练习口述（仅本地自测，熟练后请关闭提词器正式考核）'
               : '脱稿口述整篇内容（可点击下方「语音输入」，允许自然换词与省略“和”字，系统按必讲锚点覆盖率判定）'
           "
           :disabled="submitting"
@@ -834,5 +855,28 @@ function submitBlindChunkPassedToFsrs() {
   margin-top: 16px;
   display: flex;
   justify-content: flex-end;
+}
+
+.rf-peek-content {
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #1f2937;
+}
+
+.rf-peek-para {
+  display: flex;
+  gap: 6px;
+  white-space: pre-wrap;
+}
+
+.rf-peek-num {
+  color: var(--rf-text-muted);
+  font-weight: 600;
+  flex-shrink: 0;
 }
 </style>

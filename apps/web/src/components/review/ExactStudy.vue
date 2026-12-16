@@ -409,7 +409,24 @@ function diffTokenTitle(type: 'equal' | 'missing' | 'extra'): string {
           <div class="rf-input-toolbar">
             <SpeechInputButton @transcript="appendChunkSpeech" />
             <div class="rf-chunk-actions">
-              <el-button size="small" @click="resetChunkPractice">看一眼原文</el-button>
+              <el-popover
+                placement="top"
+                trigger="hover"
+                :width="400"
+                popper-class="rf-peek-popover"
+              >
+                <template #reference>
+                  <el-button size="small">看一眼原文</el-button>
+                </template>
+                <ol
+                  class="rf-peek-list"
+                  :start="chunkStage === 'practice_current' ? currentChunkStartIndex + 1 : 1"
+                >
+                  <li v-for="(item, idx) in chunkPracticeTargetItems" :key="idx">
+                    {{ item }}
+                  </li>
+                </ol>
+              </el-popover>
               <el-button size="small" type="primary" @click="checkChunkPractice">
                 核对本阶段
               </el-button>
@@ -906,5 +923,16 @@ function diffTokenTitle(type: 'equal' | 'missing' | 'extra'): string {
   margin-top: 16px;
   display: flex;
   justify-content: flex-end;
+}
+
+.rf-peek-list {
+  margin: 0;
+  padding-left: 20px;
+  max-height: 280px;
+  overflow-y: auto;
+  line-height: 1.8;
+  font-size: 14px;
+  color: #1f2937;
+  white-space: pre-wrap;
 }
 </style>
