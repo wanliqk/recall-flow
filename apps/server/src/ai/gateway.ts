@@ -2,6 +2,7 @@ import {
   CardDraftSchema,
   FeynmanSummarySchema,
   SemanticJudgeResultSchema,
+  normalizeExactText,
   parseCardContent,
   parseClozeTemplate,
   type AiStatusResponse,
@@ -147,17 +148,18 @@ export class AiGateway {
   async extractKeywords(items: string[], prompt?: string): Promise<string[][]> {
     const scenarioCfg = this.config.hint;
     const raw = await this.transport.complete(scenarioCfg, {
-      temperature: 0.2,
+      temperature: 0.1,
       jsonMode: true,
       messages: [
         {
           role: 'system',
           content: [
-            '你是记忆锚点提取专家。给定按行拆分的待背诵文本，请为每一行提取 1 到 4 个高区分度的「关键词锚点」（核心名词、动词、技术词、数字），用于看关键词展开回忆。',
-            '要求：',
-            '1. 严格返回 JSON：{"keywords": [["词1","词2"], ["词3","词4"], ...]}',
-            '2. keywords 数组长度必须与输入 items 长度完全一致，逐行一一对应。',
-            '3. 每个关键词尽量简短（2-8字），不要照抄整句，不要包含无意义虚词。',
+            '你是记忆锚点提取专家。给定按行拆分的待背诵/口述文本，请为每一行提取高区分度的「必讲关键词锚点」（核心技术词、关键名词、核心动作、数字、项目成果），用于看关键词展开口述与要点覆盖校验。',
+            '必须严格遵守以下规则：',
+            '1. 严格返回 JSON：{"keywords": [["词1","词2"], ["词3","词4"], ...]}，keywords 数组长度必须与输入 items 长度完全一致，逐行一一对应。',
+            '2. 覆盖整行前、中、后全部核心要点，不要只提取前半句！按行长灵活控制数量：短句（≤25字）提取 2-4 个；中等段落（26-60字）提取 4-7 个；长段落（>60字）提取 6-10 个，确保每个独立分句的核心信息都有对应锚点。',
+            '3. 【极其重要】每个关键词必须是该行原文中真实出现的「连续原文子串」（原样截取），绝对禁止自行缩写、跳字拼接或改写！例如原文是「Agent 应用开发」，应提取「Agent」或「Agent 应用开发」，绝不能改写成「Agent开发」；原文是「Docker 容器化部署」，应提取「Docker」或「容器化部署」。',
+            '4. 不要提取无意义虚词或连接词（如「技术方面」「我主要使用」「同时具备」「另外」「和」）。',
           ].join('\n'),
         },
         {
@@ -171,14 +173,41 @@ export class AiGateway {
     });
 
     const parsed = KeywordsEnvelopeSchema.parse(extractJsonFromText(raw));
-    // Guarantee 1-to-1 alignment with items length
+
+    // Guarantee 1-to-1 alignment AND verbatim substring safety so speaking the original text never false-negatives
     return items.map((item, idx) => {
+      const itemNorm = normalizeExactText(item);
       const row = parsed.keywords[idx] ?? [];
-      const cleaned = row
-        .map((k) => k.trim())
-        .filter((k) => k.length > 0)
-        .slice(0, 5);
-      return cleaned.length > 0 ? cleaned : [item.slice(0, Math.min(4, item.length))];
+      const seen = new Set<string>();
+      const cleaned: string[] = [];
+
+      const pushIfValid = (candidate: string) => {
+        const trimmed = candidate.trim();
+        const norm = normalizeExactText(trimmed);
+        if (!norm || seen.has(norm)) return;
+        if (itemNorm.includes(norm)) {
+          seen.add(norm);
+          cleaned.push(trimmed);
+        }
+      };
+
+      for (const kw of row) {
+        const trimmed = kw.trim();
+        if (!trimmed) continue;
+        const kwNorm = normalizeExactText(trimmed);
+        if (kwNorm && itemNorm.includes(kwNorm)) {
+          pushIfValid(trimmed);
+        } else {
+          // Repair paraphrased tokens like "Agent开发" -> extract verbatim sub-tokens (e.g. "Agent") present in original
+          const subTokens = trimmed.match(/[A-Za-z0-9][A-Za-z0-9._+-]*|[\u4e00-\u9fa5]{2,}/g) ?? [];
+          for (const sub of subTokens) {
+            pushIfValid(sub);
+          }
+        }
+      }
+
+      const capped = cleaned.slice(0, 12);
+      return capped.length > 0 ? capped : [item.slice(0, Math.min(4, item.length))];
     });
   }
 

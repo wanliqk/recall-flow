@@ -185,8 +185,8 @@ describe('M3 AI gateway, 3-level hints, semantic QA, Feynman, and note-to-cards 
         if (sys.includes('记忆锚点提取专家')) {
           return JSON.stringify({
             keywords: [
-              ['赵万里', '企业级', '全流程交付'],
-              ['Python', 'Vue 3', 'Docker'],
+              ['赵万里', '企业级应用开发', '业务流程自动化'],
+              ['Python', 'Java', 'Vue 3', '数据库', '接口开发', 'Docker', '大模型 API', 'Agent开发', '业务自动化'],
             ],
           });
         }
@@ -238,20 +238,27 @@ describe('M3 AI gateway, 3-level hints, semantic QA, Feynman, and note-to-cards 
       expect(hintBody.hint).toContain(`第 ${level} 级提示`);
     }
 
-    // 1b. AI keyword anchor extraction for exact recall
+    // 1b. AI keyword anchor extraction for exact/speech recall: preserves >5 keywords and repairs paraphrased tokens
     const kwRes = await app.request('/api/ai/extract-keywords', {
       method: 'POST',
       headers: headers(true),
       body: JSON.stringify({
-        items: ['我叫赵万里，从事企业级应用开发', '主要使用 Python 和 Vue 3'],
+        items: [
+          '我叫赵万里，从事企业级应用开发与业务流程自动化',
+          '主要使用 Python、Java 和 Vue 3，熟悉数据库、接口开发及 Docker，具备大模型 API 对接、Agent 应用开发和业务自动化经验',
+        ],
       }),
     });
     expect(kwRes.status).toBe(200);
     const kwBody = await kwRes.json();
-    expect(kwBody.keywords).toEqual([
-      ['赵万里', '企业级', '全流程交付'],
-      ['Python', 'Vue 3', 'Docker'],
-    ]);
+    expect(kwBody.keywords[0]).toEqual(['赵万里', '企业级应用开发', '业务流程自动化']);
+    // "Agent开发" was paraphrased by AI -> repaired into verbatim tokens present in original ("Agent", "开发"), and >5 keywords kept
+    expect(kwBody.keywords[1]).toContain('Docker');
+    expect(kwBody.keywords[1]).toContain('大模型 API');
+    expect(kwBody.keywords[1]).toContain('业务自动化');
+    expect(kwBody.keywords[1]).toContain('Agent');
+    expect(kwBody.keywords[1]).not.toContain('Agent开发');
+    expect(kwBody.keywords[1].length).toBeGreaterThan(6);
 
     // 2. AI timeout -> unverifiable, NOT recorded
     nextJudgeResponse = 'TIMEOUT';
