@@ -457,6 +457,11 @@ function submitBlindChunkPassedToFsrs() {
           style="margin-bottom: 10px"
         />
 
+        <div v-if="chunkSpeechText.trim()" class="rf-user-speech">
+          <div class="rf-user-speech-label">你的口述：</div>
+          <div class="rf-user-speech-text">{{ chunkSpeechText }}</div>
+        </div>
+
         <div class="rf-para-results">
           <div
             v-for="pr in chunkJudgeResult.paragraphResults"
@@ -547,6 +552,11 @@ function submitBlindChunkPassedToFsrs() {
           :closable="false"
           style="margin-bottom: 12px"
         />
+
+        <div v-if="userSpeech.trim()" class="rf-user-speech">
+          <div class="rf-user-speech-label">你的口述：</div>
+          <div class="rf-user-speech-text">{{ userSpeech }}</div>
+        </div>
 
         <div class="rf-para-results">
           <div
@@ -668,6 +678,11 @@ function submitBlindChunkPassedToFsrs() {
         :closable="false"
         style="margin-bottom: 14px"
       />
+
+      <div v-if="userSpeech.trim()" class="rf-user-speech">
+        <div class="rf-user-speech-label">你的口述：</div>
+        <div class="rf-user-speech-text">{{ userSpeech }}</div>
+      </div>
 
       <div class="rf-para-results">
         <div
@@ -842,6 +857,28 @@ function submitBlindChunkPassedToFsrs() {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.rf-user-speech {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  background: #ffffff;
+  border: 1px solid var(--rf-border);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.rf-user-speech-label {
+  font-weight: 600;
+  color: var(--rf-text-muted);
+  margin-bottom: 4px;
+}
+
+.rf-user-speech-text {
+  color: #1f2937;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .rf-para-result-card {
