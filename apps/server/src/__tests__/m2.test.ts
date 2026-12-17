@@ -191,11 +191,19 @@ describe('M2 decks, cards, mixed review queue, and transactional FSRS submission
     expect(flashSubmit.rating).toBe(4);
     expect(flashSubmit.schedule.scheduledDays).toBeGreaterThanOrEqual(1);
 
-    // 8. Queue is now empty (all 3 cards moved to future due dates)
+    // 8. Queue is now empty (all 3 cards moved to future due dates), while 2 short-term cards are upcoming
     const afterQueue = await (
       await app.request('/api/review/queue', { headers: authHeaders() })
     ).json();
     expect(afterQueue.totalDue).toBe(0);
+    expect(afterQueue.upcomingShortTermCount).toBe(2);
+    expect(afterQueue.nextShortTermDueAt).toBeGreaterThan(Date.now());
+
+    // 8b. Learn-ahead pulls only upcoming Learning/Relearning cards (not the graduated Easy flashcard)
+    const learnAheadQueue = await (
+      await app.request('/api/review/queue?learnAheadSec=1800', { headers: authHeaders() })
+    ).json();
+    expect(learnAheadQueue.items).toHaveLength(2);
 
     // 9. Stats reflect 3 reviews today and 2 decks / 3 cards
     const stats = await (

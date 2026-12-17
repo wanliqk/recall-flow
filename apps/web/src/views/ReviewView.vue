@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { CardDto, SubmitReviewResponse } from '@recall-flow/shared';
 import { ElMessage } from 'element-plus';
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ApiClientError } from '@/api/client';
 import { fetchReviewQueue, MODE_LABELS } from '@/api/decks';
@@ -29,6 +29,11 @@ const completedCount = ref(0);
 const includeAllMode = ref(false);
 const updateFsrs = ref(true);
 const lastSubmitRecorded = ref(true);
+const sessionRoundKey = ref(0);
+const nextShortTermDueAt = ref<number | null>(null);
+const upcomingShortTermCount = ref(0);
+const nowTick = ref(Date.now());
+let countdownTimerId: ReturnType<typeof setInterval> | null = null;
 
 const currentCard = computed(() => queue.value[currentIndex.value] ?? null);
 const currentDeckName = computed(
@@ -41,7 +46,51 @@ const progressPercent = computed(() => {
   return Math.round((completedCount.value / totalCount.value) * 100);
 });
 
-async function loadQueue(includeAll = false) {
+const shortTermRemainingSec = computed(() => {
+  if (!nextShortTermDueAt.value) return null;
+  return Math.max(0, Math.ceil((nextShortTermDueAt.value - nowTick.value) / 1000));
+});
+
+function formatIntervalSec(sec: number): string {
+  const s = Math.max(1, Math.round(sec));
+  if (s < 60) return `${s} 秒`;
+  if (s < 3600) return `${Math.round(s / 60)} 分钟`;
+  if (s < 86400) return `${Math.round(s / 3600)} 小时`;
+  return `${Math.round(s / 86400)} 天`;
+}
+
+function formatCountdown(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function stopCountdownTimer() {
+  if (countdownTimerId !== null) {
+    clearInterval(countdownTimerId);
+    countdownTimerId = null;
+  }
+}
+
+function syncCountdownTimer() {
+  stopCountdownTimer();
+  if (!currentCard.value && nextShortTermDueAt.value !== null) {
+    nowTick.value = Date.now();
+    countdownTimerId = setInterval(() => {
+      nowTick.value = Date.now();
+      if (nextShortTermDueAt.value !== null && nowTick.value >= nextShortTermDueAt.value) {
+        stopCountdownTimer();
+        void loadQueue(false, { preserveCompleted: true });
+      }
+    }, 1000);
+  }
+}
+
+async function loadQueue(
+  includeAll = false,
+  options?: { preserveCompleted?: boolean; learnAheadSec?: number },
+) {
+  stopCountdownTimer();
   loading.value = true;
   errorMessage.value = '';
   includeAllMode.value = includeAll;
@@ -50,13 +99,24 @@ async function loadQueue(includeAll = false) {
       cardId: cardId.value,
       deckId: deckId.value,
       includeAll,
+      learnAheadSec: options?.learnAheadSec,
     });
     queue.value = res.items;
     currentIndex.value = 0;
-    completedCount.value = 0;
+    sessionRoundKey.value += 1;
+    if (!options?.preserveCompleted) {
+      completedCount.value = 0;
+    }
+    nextShortTermDueAt.value = res.nextShortTermDueAt ?? null;
+    upcomingShortTermCount.value = res.upcomingShortTermCount ?? 0;
+
     if (cardId.value && res.items[0]) {
-      // Auto-select default based on due status: due/new -> update FSRS, not yet due -> practice only
-      updateFsrs.value = res.items[0].schedule.due <= Date.now();
+      // Auto-select default based on due status: due/new (or explicit learn-ahead short-term) -> update FSRS
+      const dueNow = res.items[0].schedule.due <= Date.now();
+      const isLearnAheadShortTerm =
+        Boolean(options?.learnAheadSec) &&
+        (res.items[0].schedule.state === 1 || res.items[0].schedule.state === 3);
+      updateFsrs.value = dueNow || isLearnAheadShortTerm;
     } else {
       updateFsrs.value = true;
     }
@@ -64,28 +124,56 @@ async function loadQueue(includeAll = false) {
     errorMessage.value = err instanceof ApiClientError ? err.message : '加载复习队列失败';
   } finally {
     loading.value = false;
+    syncCountdownTimer();
   }
 }
 
 function handleCardCompleted(res: SubmitReviewResponse) {
   completedCount.value += 1;
   lastSubmitRecorded.value = res.recorded;
-  if (res.mode === 'flashcard') {
-    if (!res.recorded) {
+  const intervalSec = Math.max(1, Math.round((res.schedule.due - res.schedule.updatedAt) / 1000));
+  const isShortTerm = res.schedule.state === 1 || res.schedule.state === 3;
+
+  if (!res.recorded) {
+    if (res.mode === 'flashcard') {
       ElMessage.success('已完成练习（未更新 FSRS 排期）');
-    } else {
-      ElMessage.success(
-        res.schedule.scheduledDays > 0
-          ? `已记录，下次复习在 ${res.schedule.scheduledDays} 天后`
-          : '已记录复习进度',
-      );
+    }
+  } else {
+    ElMessage.success(
+      isShortTerm
+        ? `已记录，将在 ${formatIntervalSec(intervalSec)}后进行短时巩固`
+        : `已记录，下次复习在 ${formatIntervalSec(intervalSec)}后`,
+    );
+    if (isShortTerm) {
+      if (nextShortTermDueAt.value === null || res.schedule.due < nextShortTermDueAt.value) {
+        nextShortTermDueAt.value = res.schedule.due;
+      }
+      upcomingShortTermCount.value = Math.max(1, upcomingShortTermCount.value);
     }
   }
+
   currentIndex.value += 1;
+
+  if (currentIndex.value >= queue.value.length) {
+    if (isSingleCardMode.value) {
+      if (res.recorded && isShortTerm) {
+        nextShortTermDueAt.value = res.schedule.due;
+        upcomingShortTermCount.value = 1;
+        syncCountdownTimer();
+      } else {
+        nextShortTermDueAt.value = null;
+        upcomingShortTermCount.value = 0;
+      }
+    } else {
+      // Check immediately if any 15s/30s short-term card already became due while finishing this batch
+      void loadQueue(false, { preserveCompleted: true });
+    }
+  }
 }
 
 watch([deckId, cardId], () => loadQueue(false));
 onMounted(() => loadQueue(false));
+onBeforeUnmount(stopCountdownTimer);
 </script>
 
 <template>
@@ -169,36 +257,42 @@ onMounted(() => loadQueue(false));
 
       <ExactStudy
         v-if="currentCard.mode === 'exact'"
+        :key="`${currentCard.id}-${sessionRoundKey}`"
         :card="currentCard"
         :practice-only="effectivePracticeOnly"
         @completed="handleCardCompleted"
       />
       <ClozeStudy
         v-else-if="currentCard.mode === 'cloze'"
+        :key="`${currentCard.id}-${sessionRoundKey}`"
         :card="currentCard"
         :practice-only="effectivePracticeOnly"
         @completed="handleCardCompleted"
       />
       <FlashcardStudy
         v-else-if="currentCard.mode === 'flashcard'"
+        :key="`${currentCard.id}-${sessionRoundKey}`"
         :card="currentCard"
         :practice-only="effectivePracticeOnly"
         @completed="handleCardCompleted"
       />
       <SemanticQaStudy
         v-else-if="currentCard.mode === 'semantic_qa'"
+        :key="`${currentCard.id}-${sessionRoundKey}`"
         :card="currentCard"
         :practice-only="effectivePracticeOnly"
         @completed="handleCardCompleted"
       />
       <FeynmanStudy
         v-else-if="currentCard.mode === 'feynman'"
+        :key="`${currentCard.id}-${sessionRoundKey}`"
         :card="currentCard"
         :practice-only="effectivePracticeOnly"
         @completed="handleCardCompleted"
       />
       <SpeechStudy
         v-else-if="currentCard.mode === 'speech'"
+        :key="`${currentCard.id}-${sessionRoundKey}`"
         :card="currentCard"
         :practice-only="effectivePracticeOnly"
         @completed="handleCardCompleted"
@@ -207,6 +301,34 @@ onMounted(() => loadQueue(false));
 
     <el-card v-else shadow="never">
       <el-result
+        v-if="nextShortTermDueAt !== null && shortTermRemainingSec !== null"
+        icon="info"
+        :title="`短时巩固倒计时 ${formatCountdown(shortTermRemainingSec)}`"
+        :sub-title="
+          isSingleCardMode
+            ? `该条目处于短时记忆巩固阶段，${formatIntervalSec(shortTermRemainingSec)}后自动弹出下一轮检验。`
+            : `还有 ${upcomingShortTermCount} 条学习中卡片，下一条将在 ${formatIntervalSec(shortTermRemainingSec)}后自动弹出。`
+        "
+      >
+        <template #extra>
+          <el-button
+            type="primary"
+            @click="loadQueue(false, { preserveCompleted: true, learnAheadSec: 1800 })"
+          >
+            不等了，立即复习
+          </el-button>
+          <el-button
+            v-if="isSingleCardMode"
+            @click="router.push(deckId ? `/decks/${deckId}` : '/decks')"
+          >
+            返回卡组
+          </el-button>
+          <el-button v-else @click="router.push('/decks')">前往卡组管理</el-button>
+        </template>
+      </el-result>
+
+      <el-result
+        v-else
         icon="success"
         :title="
           completedCount > 0

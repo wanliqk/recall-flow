@@ -72,11 +72,18 @@ async function onDelete(card: CardDto) {
 }
 
 function formatDue(ts: number): string {
-  const now = Date.now();
-  if (ts <= now) return '已到期';
-  const diffHours = Math.round((ts - now) / (1000 * 60 * 60));
-  if (diffHours < 24) return `${Math.max(1, diffHours)} 小时后`;
-  return `${Math.round(diffHours / 24)} 天后`;
+  const diffSec = Math.ceil((ts - Date.now()) / 1000);
+  if (diffSec <= 0) return '已到期';
+  if (diffSec < 60) return `${diffSec} 秒后`;
+  if (diffSec < 3600) return `${Math.max(1, Math.round(diffSec / 60))} 分钟后`;
+  if (diffSec < 86400) return `${Math.max(1, Math.round(diffSec / 3600))} 小时后`;
+  return `${Math.round(diffSec / 86400)} 天后`;
+}
+
+function scheduleStateLabel(state: number): string | null {
+  if (state === 1) return '短时巩固中';
+  if (state === 3) return '重学中';
+  return null;
 }
 
 onMounted(loadData);
@@ -144,6 +151,14 @@ onMounted(loadData);
               effect="plain"
             >
               {{ formatDue(card.schedule.due) }}
+            </el-tag>
+            <el-tag
+              v-if="scheduleStateLabel(card.schedule.state)"
+              size="small"
+              :type="card.schedule.state === 3 ? 'warning' : 'success'"
+              effect="plain"
+            >
+              {{ scheduleStateLabel(card.schedule.state) }}
             </el-tag>
             <span class="rf-card-reps">已复习 {{ card.schedule.reps }} 次</span>
           </div>

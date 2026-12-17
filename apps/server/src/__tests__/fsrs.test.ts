@@ -2,7 +2,13 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createDatabase, runMigrations, type DatabaseHandle } from '../db/index.js';
 import { cardSchedules, cards, decks, reviewLogs } from '../db/schema.js';
-import { createInitialSchedule, scheduleCardReview } from '../lib/fsrs.js';
+import {
+  AGAIN_RETRY_SEC,
+  createInitialSchedule,
+  LEARNING_STEPS_SEC,
+  RELEARNING_STEPS_SEC,
+  scheduleCardReview,
+} from '../lib/fsrs.js';
 
 describe('FSRS scheduling and schema integrity', () => {
   let dbHandle: DatabaseHandle;
@@ -88,5 +94,64 @@ describe('FSRS scheduling and schema integrity', () => {
     expect(dbHandle.db.select().from(cards).all()).toHaveLength(0);
     expect(dbHandle.db.select().from(cardSchedules).all()).toHaveLength(0);
     expect(dbHandle.db.select().from(reviewLogs).all()).toHaveLength(0);
+  });
+
+  it('progresses through second-level -> minute-level -> FSRS day-level steps and relearning ladder', () => {
+    const t0 = new Date('2026-01-01T08:00:00.000Z');
+    const initial = createInitialSchedule('card-ladder', t0);
+
+    // 1. New + Good -> 30s (Step 0)
+    const s1 = scheduleCardReview(initial, 3, t0);
+    expect(s1.state).toBe(1);
+    expect(s1.learningSteps).toBe(0);
+    expect(s1.scheduledDays).toBe(0);
+    expect(s1.due - t0.getTime()).toBe(LEARNING_STEPS_SEC[0] * 1000);
+
+    // 2. Learning Step 0 + Again -> resets to 15s
+    const t1 = new Date(s1.due);
+    const sAgain = scheduleCardReview(s1, 1, t1);
+    expect(sAgain.state).toBe(1);
+    expect(sAgain.learningSteps).toBe(0);
+    expect(sAgain.due - t1.getTime()).toBe(AGAIN_RETRY_SEC * 1000);
+
+    // 3. Learning Step 0 + Good -> 120s (Step 1)
+    const t2 = new Date(sAgain.due);
+    const s2 = scheduleCardReview(sAgain, 3, t2);
+    expect(s2.state).toBe(1);
+    expect(s2.learningSteps).toBe(1);
+    expect(s2.due - t2.getTime()).toBe(LEARNING_STEPS_SEC[1] * 1000);
+
+    // 4. Learning Step 1 + Good -> 600s (Step 2)
+    const t3 = new Date(s2.due);
+    const s3 = scheduleCardReview(s2, 3, t3);
+    expect(s3.state).toBe(1);
+    expect(s3.learningSteps).toBe(2);
+    expect(s3.due - t3.getTime()).toBe(LEARNING_STEPS_SEC[2] * 1000);
+
+    // 5. Learning Step 2 + Good -> graduates to FSRS Review (days >= 1)
+    const t4 = new Date(s3.due);
+    const sGrad = scheduleCardReview(s3, 3, t4);
+    expect(sGrad.state).toBe(2);
+    expect(sGrad.learningSteps).toBe(0);
+    expect(sGrad.scheduledDays).toBeGreaterThanOrEqual(1);
+
+    // 6. Review + Again -> Relearning Step 0 (20s) -> Good -> Step 1 (120s) -> Good -> back to Review
+    const t5 = new Date(sGrad.due);
+    const r0 = scheduleCardReview(sGrad, 1, t5);
+    expect(r0.state).toBe(3);
+    expect(r0.learningSteps).toBe(0);
+    expect(r0.due - t5.getTime()).toBe(RELEARNING_STEPS_SEC[0] * 1000);
+
+    const t6 = new Date(r0.due);
+    const r1 = scheduleCardReview(r0, 3, t6);
+    expect(r1.state).toBe(3);
+    expect(r1.learningSteps).toBe(1);
+    expect(r1.due - t6.getTime()).toBe(RELEARNING_STEPS_SEC[1] * 1000);
+
+    const t7 = new Date(r1.due);
+    const rGrad = scheduleCardReview(r1, 3, t7);
+    expect(rGrad.state).toBe(2);
+    expect(rGrad.learningSteps).toBe(0);
+    expect(rGrad.scheduledDays).toBeGreaterThanOrEqual(1);
   });
 });

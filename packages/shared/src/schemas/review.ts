@@ -121,6 +121,8 @@ export type SubmitReviewRequest = z.infer<typeof SubmitReviewRequestSchema>;
 export interface ReviewQueueResponse {
   items: CardDto[];
   totalDue: number;
+  nextShortTermDueAt?: number | null;
+  upcomingShortTermCount?: number;
 }
 
 export interface SubmitReviewResponse {

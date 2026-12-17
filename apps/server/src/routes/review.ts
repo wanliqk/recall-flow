@@ -19,7 +19,7 @@ import {
   type SpeechWeaknessResponse,
   type SubmitReviewResponse,
 } from '@recall-flow/shared';
-import { and, asc, desc, eq, gte, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, lte, or, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { AiGateway } from '../ai/gateway.js';
 import type { AppDatabase } from '../db/index.js';
@@ -50,6 +50,10 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
     const deckId = c.req.query('deckId');
     const modeQuery = c.req.query('mode');
     const includeAll = c.req.query('includeAll') === 'true';
+    const learnAheadRaw = Number.parseInt(c.req.query('learnAheadSec') ?? '0', 10);
+    const learnAheadSec = Number.isNaN(learnAheadRaw)
+      ? 0
+      : Math.min(Math.max(learnAheadRaw, 0), 3600);
     const limitRaw = Number.parseInt(c.req.query('limit') ?? '50', 10);
     const limit = Number.isNaN(limitRaw) ? 50 : Math.min(Math.max(limitRaw, 1), 200);
     const nowMs = Date.now();
@@ -71,22 +75,39 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
         throw new AppError(404, 'NOT_FOUND', '复习条目不存在');
       }
 
+      const isUpcomingShortTerm =
+        row.schedule.due > nowMs && (row.schedule.state === 1 || row.schedule.state === 3);
+
       return c.json({
         items: [serializeCardRow(row)],
         totalDue: row.schedule.due <= nowMs ? 1 : 0,
+        nextShortTermDueAt: isUpcomingShortTerm ? row.schedule.due : null,
+        upcomingShortTermCount: isUpcomingShortTerm ? 1 : 0,
       });
     }
 
-    const conditions = [eq(cards.suspended, false), eq(decks.archived, false)];
-    if (!includeAll) {
-      conditions.push(lte(cardSchedules.due, nowMs));
-    }
+    const baseConditions = [eq(cards.suspended, false), eq(decks.archived, false)];
     if (deckId) {
-      conditions.push(eq(cards.deckId, deckId));
+      baseConditions.push(eq(cards.deckId, deckId));
     }
     if (modeQuery) {
       const mode = CardModeSchema.parse(modeQuery);
-      conditions.push(eq(cards.mode, mode));
+      baseConditions.push(eq(cards.mode, mode));
+    }
+
+    const conditions = [...baseConditions];
+    if (!includeAll) {
+      if (learnAheadSec > 0) {
+        const aheadDeadline = nowMs + learnAheadSec * 1000;
+        conditions.push(
+          or(
+            lte(cardSchedules.due, nowMs),
+            and(inArray(cardSchedules.state, [1, 3]), lte(cardSchedules.due, aheadDeadline)),
+          )!,
+        );
+      } else {
+        conditions.push(lte(cardSchedules.due, nowMs));
+      }
     }
 
     const rows = db
@@ -111,9 +132,31 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
       .where(and(...conditions))
       .get();
 
+    // Find upcoming short-term Learning/Relearning cards (within next 30 minutes)
+    const shortTermWindowEnd = nowMs + 30 * 60 * 1000;
+    const upcomingRow = db
+      .select({
+        count: sql<number>`count(*)`,
+        minDue: sql<number | null>`min(${cardSchedules.due})`,
+      })
+      .from(cards)
+      .innerJoin(cardSchedules, eq(cardSchedules.cardId, cards.id))
+      .innerJoin(decks, eq(decks.id, cards.deckId))
+      .where(
+        and(
+          ...baseConditions,
+          inArray(cardSchedules.state, [1, 3]),
+          gt(cardSchedules.due, nowMs),
+          lte(cardSchedules.due, shortTermWindowEnd),
+        ),
+      )
+      .get();
+
     return c.json({
       items: rows.map(serializeCardRow),
       totalDue: Number(totalDueRow?.count ?? 0),
+      nextShortTermDueAt: upcomingRow?.minDue ? Number(upcomingRow.minDue) : null,
+      upcomingShortTermCount: Number(upcomingRow?.count ?? 0),
     });
   });
 

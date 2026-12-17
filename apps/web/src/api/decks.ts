@@ -96,6 +96,7 @@ export function fetchReviewQueue(params?: {
   deckId?: string;
   mode?: CardMode;
   includeAll?: boolean;
+  learnAheadSec?: number;
   limit?: number;
 }) {
   const sp = new URLSearchParams();
@@ -103,6 +104,7 @@ export function fetchReviewQueue(params?: {
   if (params?.deckId) sp.set('deckId', params.deckId);
   if (params?.mode) sp.set('mode', params.mode);
   if (params?.includeAll) sp.set('includeAll', 'true');
+  if (params?.learnAheadSec) sp.set('learnAheadSec', String(params.learnAheadSec));
   if (params?.limit) sp.set('limit', String(params.limit));
   const qs = sp.toString() ? `?${sp.toString()}` : '';
   return apiRequest<ReviewQueueResponse>(`/api/review/queue${qs}`);

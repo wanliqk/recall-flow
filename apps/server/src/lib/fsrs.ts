@@ -10,6 +10,16 @@ import {
 
 const scheduler = fsrs();
 
+/**
+ * Second-granularity short-term retention ladder (seconds -> minutes -> FSRS long-term days):
+ * - New/Learning Good progression: 30s -> 2m (120s) -> 10m (600s) -> graduate to FSRS Review (days)
+ * - Again (lapse / miss): 15s immediate retry
+ * - Review Again (relearning): 20s -> 2m (120s) -> graduate back to FSRS Review (days)
+ */
+export const LEARNING_STEPS_SEC = [30, 120, 600] as const;
+export const RELEARNING_STEPS_SEC = [20, 120] as const;
+export const AGAIN_RETRY_SEC = 15;
+
 export interface CardScheduleRecord {
   cardId: string;
   due: number;
@@ -57,6 +67,7 @@ export function scheduleCardReview(
   rating: FsrsRating,
   now: Date = new Date(),
 ): CardScheduleRecord {
+  const nowMs = now.getTime();
   const fsrsCard: FsrsCard = {
     due: new Date(current.due),
     stability: current.stability,
@@ -72,18 +83,147 @@ export function scheduleCardReview(
   const result = scheduler.next(fsrsCard, now, RATING_MAP[rating]);
   const nextCard = result.card;
 
-  return {
+  const base = {
     cardId: current.cardId,
-    due: nextCard.due.getTime(),
     stability: nextCard.stability,
     difficulty: nextCard.difficulty,
     elapsedDays: nextCard.elapsed_days,
-    scheduledDays: nextCard.scheduled_days,
-    learningSteps: current.learningSteps,
     reps: nextCard.reps,
     lapses: nextCard.lapses,
-    state: nextCard.state as FsrsState,
-    lastReview: nextCard.last_review ? nextCard.last_review.getTime() : now.getTime(),
-    updatedAt: now.getTime(),
+    lastReview: nextCard.last_review ? nextCard.last_review.getTime() : nowMs,
+    updatedAt: nowMs,
   };
+
+  const graduateToReview = (): CardScheduleRecord => {
+    const minDays = Math.max(1, nextCard.scheduled_days);
+    const minDue = nowMs + minDays * 24 * 60 * 60 * 1000;
+    return {
+      ...base,
+      due: Math.max(nextCard.due.getTime(), minDue),
+      scheduledDays: minDays,
+      learningSteps: 0,
+      state: 2,
+    };
+  };
+
+  // 1. New (0) or Learning (1): second -> minute step ladder before graduating to FSRS Review (2)
+  if (current.state === 0 || current.state === 1) {
+    if (rating === 4) {
+      return graduateToReview();
+    }
+
+    if (rating === 1) {
+      return {
+        ...base,
+        due: nowMs + AGAIN_RETRY_SEC * 1000,
+        scheduledDays: 0,
+        learningSteps: 0,
+        state: 1,
+      };
+    }
+
+    const clampedStep = Math.min(
+      Math.max(0, current.learningSteps),
+      LEARNING_STEPS_SEC.length - 1,
+    );
+
+    if (rating === 2) {
+      const stepIdx = current.state === 0 ? 0 : clampedStep;
+      return {
+        ...base,
+        due: nowMs + LEARNING_STEPS_SEC[stepIdx]! * 1000,
+        scheduledDays: 0,
+        learningSteps: stepIdx,
+        state: 1,
+      };
+    }
+
+    // Good (3)
+    if (current.state === 0) {
+      return {
+        ...base,
+        due: nowMs + LEARNING_STEPS_SEC[0] * 1000,
+        scheduledDays: 0,
+        learningSteps: 0,
+        state: 1,
+      };
+    }
+
+    const nextStep = clampedStep + 1;
+    if (nextStep < LEARNING_STEPS_SEC.length) {
+      return {
+        ...base,
+        due: nowMs + LEARNING_STEPS_SEC[nextStep]! * 1000,
+        scheduledDays: 0,
+        learningSteps: nextStep,
+        state: 1,
+      };
+    }
+
+    return graduateToReview();
+  }
+
+  // 2. Review (2): long-term FSRS scheduling, or enter second-level Relearning (3) on Again
+  if (current.state === 2) {
+    if (rating === 1) {
+      return {
+        ...base,
+        due: nowMs + RELEARNING_STEPS_SEC[0] * 1000,
+        scheduledDays: 0,
+        learningSteps: 0,
+        state: 3,
+      };
+    }
+
+    return {
+      ...base,
+      due: nextCard.due.getTime(),
+      scheduledDays: nextCard.scheduled_days,
+      learningSteps: 0,
+      state: nextCard.state as FsrsState,
+    };
+  }
+
+  // 3. Relearning (3): 20s -> 2m step ladder before returning to FSRS Review (2)
+  if (rating === 4) {
+    return graduateToReview();
+  }
+
+  if (rating === 1) {
+    return {
+      ...base,
+      due: nowMs + AGAIN_RETRY_SEC * 1000,
+      scheduledDays: 0,
+      learningSteps: 0,
+      state: 3,
+    };
+  }
+
+  const clampedRelearnStep = Math.min(
+    Math.max(0, current.learningSteps),
+    RELEARNING_STEPS_SEC.length - 1,
+  );
+
+  if (rating === 2) {
+    return {
+      ...base,
+      due: nowMs + RELEARNING_STEPS_SEC[clampedRelearnStep]! * 1000,
+      scheduledDays: 0,
+      learningSteps: clampedRelearnStep,
+      state: 3,
+    };
+  }
+
+  const nextRelearnStep = clampedRelearnStep + 1;
+  if (nextRelearnStep < RELEARNING_STEPS_SEC.length) {
+    return {
+      ...base,
+      due: nowMs + RELEARNING_STEPS_SEC[nextRelearnStep]! * 1000,
+      scheduledDays: 0,
+      learningSteps: nextRelearnStep,
+      state: 3,
+    };
+  }
+
+  return graduateToReview();
 }

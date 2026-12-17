@@ -96,7 +96,7 @@ onMounted(loadStats);
         </el-table-column>
         <el-table-column label="下次间隔" width="90">
           <template #default="{ row }">
-            {{ row.scheduledDays > 0 ? `${row.scheduledDays} 天` : '近期' }}
+            {{ row.scheduledDays > 0 ? `${row.scheduledDays} 天` : '短时巩固' }}
           </template>
         </el-table-column>
       </el-table>
