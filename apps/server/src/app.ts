@@ -26,7 +26,7 @@ export function createApp({
   db,
   config,
   aiGateway = new AiGateway(loadAiConfig()),
-  version = '0.1.0',
+  version = '1.0.0',
 }: CreateAppOptions) {
   const app = new Hono<AppBindings>();
 
