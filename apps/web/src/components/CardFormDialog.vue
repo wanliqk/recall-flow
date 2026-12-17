@@ -608,7 +608,11 @@ async function onSubmit() {
             v-model="form.exactKeywordsText"
             type="textarea"
             :rows="4"
-            placeholder="例如：&#10;赵万里 · 企业级应用开发 · 业务流程自动化&#10;Python · Java · Vue 3 · Docker · 大模型 API · Agent"
+            :placeholder="
+              form.mode === 'speech'
+                ? '每行对应上方一句，用 · 分隔原文必讲短词（可由「AI 智能拆解讲稿」自动生成）\n例如：\n项目背景 · 核心目标 · 关键数据\n实施方案 · 关键亮点 · 落地效果'
+                : '每行对应上方一条，用 · 分隔核心关键词（可点击右上角「AI 提取关键词」自动生成）\n例如：\n核心概念 · 适用条件 · 关键结论\n第一阶段 · 核心动作 · 最终状态'
+            "
           />
           <el-alert
             v-if="keywordLineMismatch"
@@ -627,7 +631,7 @@ async function onSubmit() {
             v-model="form.speechCuesText"
             type="textarea"
             :rows="3"
-            placeholder="例如：&#10;个人定位 · 业务领域 · 完整交付链路&#10;全栈语言 · 工程与部署 · AI 与自动化实践"
+            placeholder="每行对应上方一句，用 · 分隔抽象逻辑维度（只提示讲什么方向，不剧透原词）&#10;例如：&#10;开场切入 · 背景引入&#10;核心论点 · 案例支撑 · 总结收尾"
           />
         </el-form-item>
         <el-form-item v-if="form.mode === 'exact'" label="顺序要求">
