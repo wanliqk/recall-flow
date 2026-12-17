@@ -5,6 +5,7 @@ import {
   normalizeExactText,
   resolveSpeechSections,
   type CardDto,
+  type ReviewContext,
   type SpeechContent,
   type SpeechJudgeResult,
   type SubmitReviewResponse,
@@ -18,6 +19,7 @@ import SpeechInputButton from '@/components/SpeechInputButton.vue';
 const props = defineProps<{
   card: CardDto;
   practiceOnly?: boolean;
+  reviewContext?: ReviewContext;
 }>();
 
 const emit = defineEmits<{
@@ -48,6 +50,8 @@ const chunkStage = ref<ChunkStage>('preview');
 const chunkSpeechText = ref('');
 const chunkJudgeResult = ref<SpeechJudgeResult | null>(null);
 const peekVisible = ref(false);
+const peekCount = ref(0);
+const warmedUpWithChunks = ref(false);
 const weakFocusOnly = ref(false);
 const paragraphStatusMap = ref<Record<number, ParaStatusEntry>>({});
 const historyWeakCount = ref(0);
@@ -422,6 +426,8 @@ function resetState() {
   userSpeech.value = '';
   fullPracticeResult.value = null;
   hintLevelUsed.value = 0;
+  peekCount.value = 0;
+  warmedUpWithChunks.value = false;
   submitError.value = '';
   result.value = null;
   startedAt.value = Date.now();
@@ -461,9 +467,15 @@ function appendChunkSpeech(text: string) {
 }
 
 function startChunkPractice(stage: 'practice_current' | 'practice_cumulative') {
+  warmedUpWithChunks.value = true;
   chunkStage.value = stage;
   chunkSpeechText.value = '';
   chunkJudgeResult.value = null;
+}
+
+function onPeekShow() {
+  peekVisible.value = true;
+  peekCount.value += 1;
 }
 
 function checkChunkSpeech() {
@@ -586,6 +598,11 @@ async function submitOfficialBlindToServer(text: string) {
       durationMs: elapsedSec.value > 0 ? elapsedSec.value * 1000 : Date.now() - startedAt.value,
       hintLevelUsed: hintLevelUsed.value,
       ...(props.practiceOnly ? { practiceOnly: true } : {}),
+      context: {
+        queueSource: props.reviewContext?.queueSource ?? 'mixed',
+        peekCount: peekCount.value,
+        warmedUpWithChunks: warmedUpWithChunks.value,
+      },
     });
     result.value = res;
     if (res.judgeResult) {
@@ -822,7 +839,7 @@ function submitBlindChunkPassedToFsrs() {
               trigger="hover"
               :width="400"
               popper-class="rf-peek-popover"
-              @show="peekVisible = true"
+              @show="onPeekShow"
               @hide="peekVisible = false"
             >
               <template #reference>

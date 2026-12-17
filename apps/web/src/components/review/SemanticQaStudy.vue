@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type {
   CardDto,
+  ReviewContext,
   SemanticJudgeResult,
   SemanticQaContent,
   SubmitReviewResponse,
@@ -14,6 +15,7 @@ import SpeechInputButton from '@/components/SpeechInputButton.vue';
 const props = defineProps<{
   card: CardDto;
   practiceOnly?: boolean;
+  reviewContext?: ReviewContext;
 }>();
 
 const emit = defineEmits<{
@@ -69,6 +71,7 @@ async function onSubmit() {
       durationMs: Date.now() - startedAt.value,
       hintLevelUsed: hintLevelUsed.value,
       ...(props.practiceOnly ? { practiceOnly: true } : {}),
+      ...(props.reviewContext ? { context: props.reviewContext } : {}),
     });
 
     // Critical rule: unverifiable / AI failure does NOT record an error; keep answer & allow retry

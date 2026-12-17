@@ -18,6 +18,44 @@ export const CardScheduleDtoSchema = z.object({
 
 export type CardScheduleDto = z.infer<typeof CardScheduleDtoSchema>;
 
+export const ReviewQueueSourceSchema = z.enum(['mixed', 'deck', 'single']);
+export type ReviewQueueSource = z.infer<typeof ReviewQueueSourceSchema>;
+
+export const ReviewInterferenceLevelSchema = z.enum(['low', 'medium', 'high']);
+export type ReviewInterferenceLevel = z.infer<typeof ReviewInterferenceLevelSchema>;
+
+export const ReviewContextSchema = z.object({
+  queueSource: ReviewQueueSourceSchema.default('mixed'),
+  interferenceLevel: ReviewInterferenceLevelSchema.optional(),
+  usedTimedPressure: z.boolean().optional(),
+  peekCount: z.number().int().min(0).max(99).optional(),
+  warmedUpWithChunks: z.boolean().optional(),
+});
+
+export type ReviewContext = z.infer<typeof ReviewContextSchema>;
+
+export const MasteryTierSchema = z.enum([
+  'untested',
+  'prompt_assisted',
+  'low_interference',
+  'high_interference',
+]);
+
+export type MasteryTier = z.infer<typeof MasteryTierSchema>;
+
+export const CardMasteryProfileSchema = z.object({
+  tier: MasteryTierSchema,
+  label: z.string(),
+  evidenceSummary: z.string(),
+  provenZeroHint: z.boolean(),
+  provenHighInterference: z.boolean(),
+  maxProvenElapsedDays: z.number().int().min(0),
+  lastDurationMs: z.number().int().min(0).nullable(),
+  recentAttemptCount: z.number().int().min(0),
+});
+
+export type CardMasteryProfile = z.infer<typeof CardMasteryProfileSchema>;
+
 export const CardDtoSchema = z.object({
   id: z.string(),
   deckId: z.string(),
@@ -31,6 +69,7 @@ export const CardDtoSchema = z.object({
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
   schedule: CardScheduleDtoSchema,
+  mastery: CardMasteryProfileSchema.optional(),
 });
 
 export type CardDto = z.infer<typeof CardDtoSchema>;
@@ -67,6 +106,7 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
     practiceOnly: z.boolean().optional(),
+    context: ReviewContextSchema.optional(),
   }),
   z.object({
     cardId: z.string().min(1),
@@ -77,6 +117,7 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
     practiceOnly: z.boolean().optional(),
+    context: ReviewContextSchema.optional(),
   }),
   z.object({
     cardId: z.string().min(1),
@@ -85,6 +126,7 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
     practiceOnly: z.boolean().optional(),
+    context: ReviewContextSchema.optional(),
   }),
   z.object({
     cardId: z.string().min(1),
@@ -94,6 +136,7 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
     practiceOnly: z.boolean().optional(),
+    context: ReviewContextSchema.optional(),
   }),
   z.object({
     cardId: z.string().min(1),
@@ -104,6 +147,7 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
     practiceOnly: z.boolean().optional(),
+    context: ReviewContextSchema.optional(),
   }),
   z.object({
     cardId: z.string().min(1),
@@ -113,6 +157,7 @@ export const SubmitReviewRequestSchema = z.discriminatedUnion('mode', [
     durationMs: z.number().int().min(0).optional(),
     hintLevelUsed: z.number().int().min(0).max(3).default(0),
     practiceOnly: z.boolean().optional(),
+    context: ReviewContextSchema.optional(),
   }),
 ]);
 
@@ -149,6 +194,9 @@ export interface ReviewLogSummary {
   stateBefore: number;
   stateAfter: number;
   scheduledDays: number;
+  hintLevelUsed: number;
+  durationMs: number | null;
+  context?: ReviewContext | null;
   reviewedAt: number;
 }
 

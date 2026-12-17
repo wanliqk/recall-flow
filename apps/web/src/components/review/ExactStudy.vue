@@ -4,6 +4,7 @@ import {
   type CardDto,
   type ExactContent,
   type ExactJudgeResult,
+  type ReviewContext,
   type SubmitReviewResponse,
 } from '@recall-flow/shared';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
@@ -15,6 +16,7 @@ import SpeechInputButton from '@/components/SpeechInputButton.vue';
 const props = defineProps<{
   card: CardDto;
   practiceOnly?: boolean;
+  reviewContext?: ReviewContext;
 }>();
 
 const emit = defineEmits<{
@@ -35,6 +37,8 @@ const chunkStage = ref<ChunkStage>('preview');
 const chunkUserText = ref('');
 const chunkJudgeResult = ref<ExactJudgeResult | null>(null);
 const peekVisible = ref(false);
+const peekCount = ref(0);
+const warmedUpWithChunks = ref(false);
 const inRecallStage = ref(true);
 
 const timerLimitSec = ref(60);
@@ -178,6 +182,8 @@ function resetState() {
   timerRemaining.value = timerLimitSec.value;
   userText.value = '';
   hintLevelUsed.value = 0;
+  peekCount.value = 0;
+  warmedUpWithChunks.value = false;
   submitError.value = '';
   result.value = null;
   startedAt.value = Date.now();
@@ -207,9 +213,15 @@ function onChunkSizeChange() {
 }
 
 function startChunkPractice(stage: 'practice_current' | 'practice_cumulative') {
+  warmedUpWithChunks.value = true;
   chunkStage.value = stage;
   chunkUserText.value = '';
   chunkJudgeResult.value = null;
+}
+
+function onPeekShow() {
+  peekVisible.value = true;
+  peekCount.value += 1;
 }
 
 function retryChunkBlindRecall() {
@@ -273,6 +285,12 @@ async function submitTextToServer(textToSubmit: string) {
       durationMs: Date.now() - startedAt.value,
       hintLevelUsed: effectiveHintLevel.value,
       ...(props.practiceOnly ? { practiceOnly: true } : {}),
+      context: {
+        queueSource: props.reviewContext?.queueSource ?? 'mixed',
+        usedTimedPressure: studyMode.value === 'timed',
+        peekCount: peekCount.value,
+        warmedUpWithChunks: warmedUpWithChunks.value,
+      },
     });
     result.value = res;
   } catch (err) {
@@ -437,7 +455,7 @@ function diffTokenTitle(type: 'equal' | 'missing' | 'extra'): string {
                 trigger="hover"
                 :width="400"
                 popper-class="rf-peek-popover"
-                @show="peekVisible = true"
+                @show="onPeekShow"
                 @hide="peekVisible = false"
               >
                 <template #reference>

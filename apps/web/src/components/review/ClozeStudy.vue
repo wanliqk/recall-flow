@@ -4,6 +4,7 @@ import {
   type CardDto,
   type ClozeContent,
   type ClozeJudgeResult,
+  type ReviewContext,
   type SubmitReviewResponse,
 } from '@recall-flow/shared';
 import { computed, ref, watch } from 'vue';
@@ -15,6 +16,7 @@ import SpeechInputButton from '@/components/SpeechInputButton.vue';
 const props = defineProps<{
   card: CardDto;
   practiceOnly?: boolean;
+  reviewContext?: ReviewContext;
 }>();
 
 const emit = defineEmits<{
@@ -85,6 +87,7 @@ async function onSubmit() {
       durationMs: Date.now() - startedAt.value,
       hintLevelUsed: hintLevelUsed.value,
       ...(props.practiceOnly ? { practiceOnly: true } : {}),
+      ...(props.reviewContext ? { context: props.reviewContext } : {}),
     });
     result.value = res;
   } catch (err) {

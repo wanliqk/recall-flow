@@ -6,11 +6,13 @@ import {
   judgeExactAnswer,
   judgeSpeechAnswer,
   normalizeExactText,
+  normalizeReviewContext,
   parseCardContent,
   type ClozeContent,
   type ExactContent,
   type FsrsRating,
   type FsrsState,
+  type ReviewContext,
   type ReviewStatsResponse,
   type SemanticJudgeResult,
   type SemanticQaContent,
@@ -38,6 +40,15 @@ export function applyHintRatingCap(rating: FsrsRating, hintLevelUsed: number): F
     return Math.min(rating, 3) as FsrsRating;
   }
   return rating;
+}
+
+function extractContextFromResultJson(resultJson: string): ReviewContext | null {
+  try {
+    const parsed = JSON.parse(resultJson) as { context?: ReviewContext };
+    return parsed.context ? normalizeReviewContext(parsed.context) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
@@ -346,6 +357,7 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
     const nowMs = now.getTime();
     const nextSchedule = scheduleCardReview(currentSchedule, rating, now);
     const reviewLogId = randomUUID();
+    const normalizedContext = parsed.context ? normalizeReviewContext(parsed.context) : undefined;
 
     // Update schedule and record review log atomically in one SQLite transaction
     db.transaction((tx) => {
@@ -378,7 +390,11 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
           elapsedDays: nextSchedule.elapsedDays,
           hintLevelUsed: parsed.hintLevelUsed,
           durationMs: parsed.durationMs ?? null,
-          resultJson: JSON.stringify({ passed, judgeResult }),
+          resultJson: JSON.stringify({
+            passed,
+            judgeResult,
+            ...(normalizedContext ? { context: normalizedContext } : {}),
+          }),
           reviewedAt: nowMs,
         })
         .run();
@@ -455,6 +471,9 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
         stateBefore: reviewLogs.stateBefore,
         stateAfter: reviewLogs.stateAfter,
         scheduledDays: reviewLogs.scheduledDays,
+        hintLevelUsed: reviewLogs.hintLevelUsed,
+        durationMs: reviewLogs.durationMs,
+        resultJson: reviewLogs.resultJson,
         reviewedAt: reviewLogs.reviewedAt,
       })
       .from(reviewLogs)
@@ -469,7 +488,10 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
       reviewedTodayCount: Number(reviewedTodayRow?.count ?? 0),
       totalCardsCount: Number(totalCardsRow?.count ?? 0),
       totalDecksCount: Number(totalDecksRow?.count ?? 0),
-      recentLogs: recentRows,
+      recentLogs: recentRows.map(({ resultJson, ...rest }) => ({
+        ...rest,
+        context: extractContextFromResultJson(resultJson),
+      })),
     };
 
     return c.json(stats);

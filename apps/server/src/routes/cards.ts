@@ -4,25 +4,40 @@ import {
   CardModeSchema,
   CreateCardRequestSchema,
   UpdateCardRequestSchema,
+  deriveCardMastery,
+  normalizeReviewContext,
   parseCardContent,
   parseClozeTemplate,
   type CardDto,
+  type CardMasteryProfile,
   type CardMode,
   type ClozeContent,
   type FsrsState,
+  type MasteryEvidenceLog,
+  type ReviewContext,
 } from '@recall-flow/shared';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { AppDatabase } from '../db/index.js';
-import { cardSchedules, cards, decks } from '../db/schema.js';
+import { cardSchedules, cards, decks, reviewLogs } from '../db/schema.js';
 import { AppError } from '../lib/errors.js';
 import { createInitialSchedule } from '../lib/fsrs.js';
 import { requireAuth, requireCsrf, type AppBindings } from '../middleware/auth.js';
+
+function parseLogContext(resultJson: string): ReviewContext | null {
+  try {
+    const parsed = JSON.parse(resultJson) as { context?: ReviewContext };
+    return parsed.context ? normalizeReviewContext(parsed.context) : null;
+  } catch {
+    return null;
+  }
+}
 
 export function serializeCardRow(row: {
   card: typeof cards.$inferSelect;
   schedule: typeof cardSchedules.$inferSelect;
   deckName?: string;
+  mastery?: CardMasteryProfile;
 }): CardDto {
   return {
     id: row.card.id,
@@ -49,6 +64,7 @@ export function serializeCardRow(row: {
       lastReview: row.schedule.lastReview,
       updatedAt: row.schedule.updatedAt,
     },
+    ...(row.mastery !== undefined ? { mastery: row.mastery } : {}),
   };
 }
 
@@ -105,8 +121,54 @@ export function createCardRoutes(db: AppDatabase) {
         )
       : rows;
 
+    // Batch-load review logs in a single query to derive evidence-based mastery profiles
+    const cardIds = filtered.map((r) => r.card.id);
+    const logsByCard = new Map<string, MasteryEvidenceLog[]>();
+    if (cardIds.length > 0) {
+      const logRows = db
+        .select({
+          cardId: reviewLogs.cardId,
+          rating: reviewLogs.rating,
+          elapsedDays: reviewLogs.elapsedDays,
+          hintLevelUsed: reviewLogs.hintLevelUsed,
+          durationMs: reviewLogs.durationMs,
+          reviewedAt: reviewLogs.reviewedAt,
+          resultJson: reviewLogs.resultJson,
+        })
+        .from(reviewLogs)
+        .where(inArray(reviewLogs.cardId, cardIds))
+        .all();
+
+      for (const lr of logRows) {
+        const list = logsByCard.get(lr.cardId) ?? [];
+        list.push({
+          rating: lr.rating,
+          elapsedDays: lr.elapsedDays,
+          hintLevelUsed: lr.hintLevelUsed,
+          durationMs: lr.durationMs,
+          reviewedAt: lr.reviewedAt,
+          context: parseLogContext(lr.resultJson),
+        });
+        logsByCard.set(lr.cardId, list);
+      }
+    }
+
     return c.json({
-      items: filtered.map(serializeCardRow),
+      items: filtered.map((r) =>
+        serializeCardRow({
+          ...r,
+          mastery: deriveCardMastery(
+            {
+              state: r.schedule.state as FsrsState,
+              stability: r.schedule.stability,
+              scheduledDays: r.schedule.scheduledDays,
+              reps: r.schedule.reps,
+              lapses: r.schedule.lapses,
+            },
+            logsByCard.get(r.card.id) ?? [],
+          ),
+        }),
+      ),
     });
   });
 

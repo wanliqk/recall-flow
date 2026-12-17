@@ -151,6 +151,8 @@ describe('M2 decks, cards, mixed review queue, and transactional FSRS submission
           cardId: exactCard.id,
           mode: 'exact',
           userText: '1. 封装；\n2、继承。\n3) 多态！',
+          durationMs: 12000,
+          context: { queueSource: 'mixed', usedTimedPressure: true, peekCount: 0 },
         }),
       })
     ).json();
@@ -214,6 +216,13 @@ describe('M2 decks, cards, mixed review queue, and transactional FSRS submission
     expect(stats.reviewedTodayCount).toBe(3);
     expect(stats.dueCount).toBe(0);
     expect(stats.recentLogs).toHaveLength(3);
+    const exactLog = stats.recentLogs.find((l: { cardId: string }) => l.cardId === exactCard.id);
+    expect(exactLog.context).toMatchObject({
+      queueSource: 'mixed',
+      interferenceLevel: 'high',
+      usedTimedPressure: true,
+    });
+    expect(exactLog.durationMs).toBe(12000);
 
     // 10. Deleting deck1 cascades its 2 cards
     const delRes = await app.request(`/api/decks/${deck1.id}`, {
@@ -227,6 +236,8 @@ describe('M2 decks, cards, mixed review queue, and transactional FSRS submission
     ).json();
     expect(remainingCards.items).toHaveLength(1);
     expect(remainingCards.items[0].id).toBe(exactCard.id);
+    expect(remainingCards.items[0].mastery.provenZeroHint).toBe(true);
+    expect(remainingCards.items[0].mastery.provenHighInterference).toBe(true);
   });
 
   it('supports speech mode with anchor-keyword coverage tolerance and FSRS scheduling', async () => {

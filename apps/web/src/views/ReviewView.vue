@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CardDto, SubmitReviewResponse } from '@recall-flow/shared';
+import type { CardDto, ReviewContext, SubmitReviewResponse } from '@recall-flow/shared';
 import { ElMessage } from 'element-plus';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -40,6 +40,9 @@ const currentDeckName = computed(
   () => currentCard.value?.deckName ?? queue.value[0]?.deckName ?? '当前卡组',
 );
 const effectivePracticeOnly = computed(() => isSingleCardMode.value && !updateFsrs.value);
+const currentReviewContext = computed<ReviewContext>(() => ({
+  queueSource: isSingleCardMode.value ? 'single' : deckId.value ? 'deck' : 'mixed',
+}));
 const totalCount = computed(() => queue.value.length);
 const progressPercent = computed(() => {
   if (totalCount.value === 0) return 100;
@@ -260,6 +263,7 @@ onBeforeUnmount(stopCountdownTimer);
         :key="`${currentCard.id}-${sessionRoundKey}`"
         :card="currentCard"
         :practice-only="effectivePracticeOnly"
+        :review-context="currentReviewContext"
         @completed="handleCardCompleted"
       />
       <ClozeStudy
@@ -267,6 +271,7 @@ onBeforeUnmount(stopCountdownTimer);
         :key="`${currentCard.id}-${sessionRoundKey}`"
         :card="currentCard"
         :practice-only="effectivePracticeOnly"
+        :review-context="currentReviewContext"
         @completed="handleCardCompleted"
       />
       <FlashcardStudy
@@ -274,6 +279,7 @@ onBeforeUnmount(stopCountdownTimer);
         :key="`${currentCard.id}-${sessionRoundKey}`"
         :card="currentCard"
         :practice-only="effectivePracticeOnly"
+        :review-context="currentReviewContext"
         @completed="handleCardCompleted"
       />
       <SemanticQaStudy
@@ -281,6 +287,7 @@ onBeforeUnmount(stopCountdownTimer);
         :key="`${currentCard.id}-${sessionRoundKey}`"
         :card="currentCard"
         :practice-only="effectivePracticeOnly"
+        :review-context="currentReviewContext"
         @completed="handleCardCompleted"
       />
       <FeynmanStudy
@@ -288,6 +295,7 @@ onBeforeUnmount(stopCountdownTimer);
         :key="`${currentCard.id}-${sessionRoundKey}`"
         :card="currentCard"
         :practice-only="effectivePracticeOnly"
+        :review-context="currentReviewContext"
         @completed="handleCardCompleted"
       />
       <SpeechStudy
@@ -295,6 +303,7 @@ onBeforeUnmount(stopCountdownTimer);
         :key="`${currentCard.id}-${sessionRoundKey}`"
         :card="currentCard"
         :practice-only="effectivePracticeOnly"
+        :review-context="currentReviewContext"
         @completed="handleCardCompleted"
       />
     </el-card>

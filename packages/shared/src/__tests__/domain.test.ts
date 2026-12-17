@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeExactLineDiff,
+  deriveCardMastery,
   formatSpeechDraftText,
   judgeClozeAnswer,
   judgeExactAnswer,
@@ -198,5 +199,84 @@ describe('speech presentation anchor judge', () => {
     expect(resolveSpeechSections(4, [])).toEqual([
       { title: '全部段落', startIndex: 0, endIndex: 3 },
     ]);
+  });
+
+  it('derives conditional mastery tiers from recall evidence logs (time, interference, hint level)', () => {
+    const baseSchedule = { state: 1 as const, stability: 2, scheduledDays: 0, reps: 1, lapses: 0 };
+
+    // 1. No attempts -> untested
+    expect(deriveCardMastery(baseSchedule, []).tier).toBe('untested');
+
+    // 2. Passed only with hint -> prompt_assisted
+    const assisted = deriveCardMastery(baseSchedule, [
+      {
+        rating: 2,
+        elapsedDays: 0,
+        hintLevelUsed: 2,
+        durationMs: 15000,
+        reviewedAt: 1000,
+        context: { queueSource: 'single' },
+      },
+    ]);
+    expect(assisted.tier).toBe('prompt_assisted');
+    expect(assisted.provenZeroHint).toBe(false);
+
+    // 3. Passed zero-hint in low-interference single mode -> low_interference
+    const lowInterf = deriveCardMastery(baseSchedule, [
+      {
+        rating: 3,
+        elapsedDays: 0,
+        hintLevelUsed: 0,
+        durationMs: 12000,
+        reviewedAt: 2000,
+        context: { queueSource: 'single' },
+      },
+    ]);
+    expect(lowInterf.tier).toBe('low_interference');
+    expect(lowInterf.provenZeroHint).toBe(true);
+    expect(lowInterf.provenHighInterference).toBe(false);
+
+    // 4. Passed zero-hint in mixed high-interference queue after >=1 elapsed day -> high_interference
+    const highInterf = deriveCardMastery(
+      { state: 2, stability: 12, scheduledDays: 12, reps: 3, lapses: 0 },
+      [
+        {
+          rating: 3,
+          elapsedDays: 3,
+          hintLevelUsed: 0,
+          durationMs: 9000,
+          reviewedAt: 5000,
+          context: { queueSource: 'mixed' },
+        },
+      ],
+    );
+    expect(highInterf.tier).toBe('high_interference');
+    expect(highInterf.provenHighInterference).toBe(true);
+    expect(highInterf.maxProvenElapsedDays).toBe(3);
+
+    // 5. Latest attempt failed (Again) -> drops to prompt_assisted ("待巩固")
+    const lapsed = deriveCardMastery(
+      { state: 3, stability: 1.5, scheduledDays: 0, reps: 4, lapses: 1 },
+      [
+        {
+          rating: 3,
+          elapsedDays: 3,
+          hintLevelUsed: 0,
+          durationMs: 9000,
+          reviewedAt: 5000,
+          context: { queueSource: 'mixed' },
+        },
+        {
+          rating: 1,
+          elapsedDays: 5,
+          hintLevelUsed: 0,
+          durationMs: 20000,
+          reviewedAt: 9000,
+          context: { queueSource: 'mixed' },
+        },
+      ],
+    );
+    expect(lapsed.tier).toBe('prompt_assisted');
+    expect(lapsed.label).toBe('待巩固');
   });
 });

@@ -5,6 +5,7 @@ import type {
   FeynmanSummary,
   FeynmanTurn,
   FsrsRating,
+  ReviewContext,
   SubmitReviewResponse,
 } from '@recall-flow/shared';
 import { computed, ref, watch } from 'vue';
@@ -17,6 +18,7 @@ import SpeechInputButton from '@/components/SpeechInputButton.vue';
 const props = defineProps<{
   card: CardDto;
   practiceOnly?: boolean;
+  reviewContext?: ReviewContext;
 }>();
 
 const emit = defineEmits<{
@@ -108,6 +110,7 @@ async function commitRating(rating: FsrsRating) {
       durationMs: Date.now() - startedAt.value,
       hintLevelUsed: hintLevelUsed.value,
       ...(props.practiceOnly ? { practiceOnly: true } : {}),
+      ...(props.reviewContext ? { context: props.reviewContext } : {}),
     });
     emit('completed', res);
   } catch (err) {

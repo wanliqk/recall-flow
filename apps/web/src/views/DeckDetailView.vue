@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CardDto, CardMode, DeckSummary } from '@recall-flow/shared';
+import type { CardDto, CardMode, DeckSummary, MasteryTier } from '@recall-flow/shared';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -86,6 +86,13 @@ function scheduleStateLabel(state: number): string | null {
   return null;
 }
 
+function masteryTagType(tier: MasteryTier): 'info' | 'warning' | 'primary' | 'success' {
+  if (tier === 'high_interference') return 'success';
+  if (tier === 'low_interference') return 'primary';
+  if (tier === 'prompt_assisted') return 'warning';
+  return 'info';
+}
+
 onMounted(loadData);
 </script>
 
@@ -160,6 +167,20 @@ onMounted(loadData);
             >
               {{ scheduleStateLabel(card.schedule.state) }}
             </el-tag>
+            <el-tooltip
+              v-if="card.mastery"
+              :content="card.mastery.evidenceSummary"
+              placement="top"
+            >
+              <el-tag
+                size="small"
+                :type="masteryTagType(card.mastery.tier)"
+                effect="light"
+                style="cursor: default"
+              >
+                {{ card.mastery.label }}
+              </el-tag>
+            </el-tooltip>
             <span class="rf-card-reps">已复习 {{ card.schedule.reps }} 次</span>
           </div>
           <div>
