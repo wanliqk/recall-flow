@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import {
   judgeSpeechAnswer,
+  normalizeChineseNumerals,
+  normalizeExactText,
   type CardDto,
   type SpeechContent,
   type SpeechJudgeResult,
@@ -80,6 +82,86 @@ function formatClock(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+interface HighlightSegment {
+  text: string;
+  hit: boolean;
+}
+
+const CN_NUM_RUN_RE = /[零〇一二两三四五六七八九十][零〇一二两三四五六七八九十百千万亿]*/gu;
+const SKIP_CHAR_RE = /^[\s\p{P}\p{S}]+$/u;
+
+function buildSpeechHighlight(rawText: string, matchedKeywords: string[]): HighlightSegment[] {
+  if (!rawText) return [];
+  const normKeywords = matchedKeywords.map(normalizeExactText).filter(Boolean);
+  if (normKeywords.length === 0) {
+    return [{ text: rawText, hit: false }];
+  }
+
+  // Map each normalized character back to its [start, end) span in rawText
+  let normStr = '';
+  const spans: Array<[number, number]> = [];
+  let i = 0;
+
+  while (i < rawText.length) {
+    CN_NUM_RUN_RE.lastIndex = i;
+    const cnMatch = CN_NUM_RUN_RE.exec(rawText);
+    if (cnMatch && cnMatch.index === i) {
+      const token = cnMatch[0];
+      const converted = normalizeChineseNumerals(token);
+      for (const ch of converted) {
+        normStr += ch;
+        spans.push([i, i + token.length]);
+      }
+      i += token.length;
+      continue;
+    }
+
+    const cp = rawText.codePointAt(i)!;
+    const step = cp > 0xffff ? 2 : 1;
+    const ch = rawText.slice(i, i + step);
+    if (!SKIP_CHAR_RE.test(ch)) {
+      const normCh = ch.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+      for (const c of normCh) {
+        normStr += c;
+        spans.push([i, i + step]);
+      }
+    }
+    i += step;
+  }
+
+  const hitMask = new Array<boolean>(rawText.length).fill(false);
+  for (const kwNorm of normKeywords) {
+    let from = 0;
+    while (from < normStr.length) {
+      const idx = normStr.indexOf(kwNorm, from);
+      if (idx === -1) break;
+      const rawStart = spans[idx]![0];
+      const rawEnd = spans[idx + kwNorm.length - 1]![1];
+      for (let p = rawStart; p < rawEnd; p++) {
+        hitMask[p] = true;
+      }
+      from = idx + kwNorm.length;
+    }
+  }
+
+  const segments: HighlightSegment[] = [];
+  let segStart = 0;
+  let segHit = hitMask[0] ?? false;
+  for (let p = 1; p < rawText.length; p++) {
+    if (hitMask[p] !== segHit) {
+      segments.push({ text: rawText.slice(segStart, p), hit: segHit });
+      segStart = p;
+      segHit = hitMask[p]!;
+    }
+  }
+  segments.push({ text: rawText.slice(segStart), hit: segHit });
+  return segments;
+}
+
+function collectMatchedKeywords(res: SpeechJudgeResult): string[] {
+  return res.paragraphResults.flatMap((pr) => pr.matchedKeywords);
 }
 
 const hasSavedCues = computed(() => cues.value.some((row) => row.length > 0));
@@ -457,11 +539,6 @@ function submitBlindChunkPassedToFsrs() {
           style="margin-bottom: 10px"
         />
 
-        <div v-if="chunkSpeechText.trim()" class="rf-user-speech">
-          <div class="rf-user-speech-label">你的口述：</div>
-          <div class="rf-user-speech-text">{{ chunkSpeechText }}</div>
-        </div>
-
         <div class="rf-para-results">
           <div
             v-for="pr in chunkJudgeResult.paragraphResults"
@@ -488,7 +565,35 @@ function submitBlindChunkPassedToFsrs() {
                 漏讲：{{ kw }}
               </el-tag>
             </div>
-            <div class="rf-para-ref">参考：{{ pr.text }}</div>
+            <div class="rf-para-ref"><strong>参考：</strong>{{ pr.text }}</div>
+            <div
+              v-if="chunkJudgeResult.paragraphResults.length === 1 && chunkSpeechText.trim()"
+              class="rf-para-spoken"
+            >
+              <strong>口述：</strong>
+              <span
+                v-for="(seg, sIdx) in buildSpeechHighlight(chunkSpeechText, pr.matchedKeywords)"
+                :key="sIdx"
+                :class="{ 'rf-hit-kw': seg.hit }"
+              >{{ seg.text }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-if="chunkJudgeResult.paragraphResults.length > 1 && chunkSpeechText.trim()"
+          class="rf-user-speech"
+        >
+          <div class="rf-user-speech-label">你的完整口述：</div>
+          <div class="rf-user-speech-text">
+            <span
+              v-for="(seg, sIdx) in buildSpeechHighlight(
+                chunkSpeechText,
+                collectMatchedKeywords(chunkJudgeResult),
+              )"
+              :key="sIdx"
+              :class="{ 'rf-hit-kw': seg.hit }"
+            >{{ seg.text }}</span>
           </div>
         </div>
 
@@ -553,11 +658,6 @@ function submitBlindChunkPassedToFsrs() {
           style="margin-bottom: 12px"
         />
 
-        <div v-if="userSpeech.trim()" class="rf-user-speech">
-          <div class="rf-user-speech-label">你的口述：</div>
-          <div class="rf-user-speech-text">{{ userSpeech }}</div>
-        </div>
-
         <div class="rf-para-results">
           <div
             v-for="pr in fullPracticeResult.paragraphResults"
@@ -574,7 +674,35 @@ function submitBlindChunkPassedToFsrs() {
                 漏讲：{{ kw }}
               </el-tag>
             </div>
-            <div class="rf-para-ref">参考讲稿：{{ pr.text }}</div>
+            <div class="rf-para-ref"><strong>参考：</strong>{{ pr.text }}</div>
+            <div
+              v-if="fullPracticeResult.paragraphResults.length === 1 && userSpeech.trim()"
+              class="rf-para-spoken"
+            >
+              <strong>口述：</strong>
+              <span
+                v-for="(seg, sIdx) in buildSpeechHighlight(userSpeech, pr.matchedKeywords)"
+                :key="sIdx"
+                :class="{ 'rf-hit-kw': seg.hit }"
+              >{{ seg.text }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-if="fullPracticeResult.paragraphResults.length > 1 && userSpeech.trim()"
+          class="rf-user-speech"
+        >
+          <div class="rf-user-speech-label">你的完整口述：</div>
+          <div class="rf-user-speech-text">
+            <span
+              v-for="(seg, sIdx) in buildSpeechHighlight(
+                userSpeech,
+                collectMatchedKeywords(fullPracticeResult),
+              )"
+              :key="sIdx"
+              :class="{ 'rf-hit-kw': seg.hit }"
+            >{{ seg.text }}</span>
           </div>
         </div>
 
@@ -679,11 +807,6 @@ function submitBlindChunkPassedToFsrs() {
         style="margin-bottom: 14px"
       />
 
-      <div v-if="userSpeech.trim()" class="rf-user-speech">
-        <div class="rf-user-speech-label">你的口述：</div>
-        <div class="rf-user-speech-text">{{ userSpeech }}</div>
-      </div>
-
       <div class="rf-para-results">
         <div
           v-for="pr in judgeResult.paragraphResults"
@@ -700,7 +823,35 @@ function submitBlindChunkPassedToFsrs() {
               漏讲：{{ kw }}
             </el-tag>
           </div>
-          <div class="rf-para-ref">参考讲稿：{{ pr.text }}</div>
+          <div class="rf-para-ref"><strong>参考：</strong>{{ pr.text }}</div>
+          <div
+            v-if="judgeResult.paragraphResults.length === 1 && userSpeech.trim()"
+            class="rf-para-spoken"
+          >
+            <strong>口述：</strong>
+            <span
+              v-for="(seg, sIdx) in buildSpeechHighlight(userSpeech, pr.matchedKeywords)"
+              :key="sIdx"
+              :class="{ 'rf-hit-kw': seg.hit }"
+            >{{ seg.text }}</span>
+          </div>
+        </div>
+      </div>
+
+      <div
+        v-if="judgeResult.paragraphResults.length > 1 && userSpeech.trim()"
+        class="rf-user-speech"
+      >
+        <div class="rf-user-speech-label">你的完整口述：</div>
+        <div class="rf-user-speech-text">
+          <span
+            v-for="(seg, sIdx) in buildSpeechHighlight(
+              userSpeech,
+              collectMatchedKeywords(judgeResult),
+            )"
+            :key="sIdx"
+            :class="{ 'rf-hit-kw': seg.hit }"
+          >{{ seg.text }}</span>
         </div>
       </div>
 
@@ -860,7 +1011,7 @@ function submitBlindChunkPassedToFsrs() {
 }
 
 .rf-user-speech {
-  margin-bottom: 10px;
+  margin-top: 10px;
   padding: 10px 12px;
   background: #ffffff;
   border: 1px solid var(--rf-border);
@@ -879,6 +1030,24 @@ function submitBlindChunkPassedToFsrs() {
   color: #1f2937;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.rf-para-spoken {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(0, 0, 0, 0.08);
+  font-size: 13px;
+  color: #1f2937;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.rf-hit-kw {
+  background: #dcfce7;
+  color: #166534;
+  border-radius: 3px;
+  padding: 0 2px;
 }
 
 .rf-para-result-card {
