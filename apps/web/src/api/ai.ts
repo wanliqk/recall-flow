@@ -10,6 +10,8 @@ import type {
   HintRequest,
   HintResponse,
   NoteToCardsRequest,
+  StructureSpeechRequest,
+  StructureSpeechResponse,
 } from '@recall-flow/shared';
 import { ApiClientError, apiRequest } from './client';
 
@@ -26,6 +28,13 @@ export function requestCardHint(payload: HintRequest) {
 
 export function extractExactKeywords(payload: ExtractKeywordsRequest) {
   return apiRequest<ExtractKeywordsResponse>('/api/ai/extract-keywords', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function structureSpeechScript(payload: StructureSpeechRequest) {
+  return apiRequest<StructureSpeechResponse>('/api/ai/structure-speech', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

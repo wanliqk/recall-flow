@@ -3,6 +3,7 @@ import {
   FeynmanTurnRequestSchema,
   HintRequestSchema,
   NoteToCardsRequestSchema,
+  StructureSpeechRequestSchema,
   type CardMode,
 } from '@recall-flow/shared';
 import { eq } from 'drizzle-orm';
@@ -66,6 +67,18 @@ export function createAiRoutes(db: AppDatabase, aiGateway: AiGateway) {
 
     try {
       const result = await aiGateway.extractKeywords(parsed.items, parsed.prompt);
+      return c.json(result);
+    } catch (err) {
+      mapAiErrorToHttp(err);
+    }
+  });
+
+  router.post('/structure-speech', async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const parsed = StructureSpeechRequestSchema.parse(body);
+
+    try {
+      const result = await aiGateway.structureSpeech(parsed.rawText, parsed.prompt);
       return c.json(result);
     } catch (err) {
       mapAiErrorToHttp(err);

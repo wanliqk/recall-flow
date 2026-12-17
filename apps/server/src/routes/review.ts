@@ -15,6 +15,8 @@ import {
   type SemanticJudgeResult,
   type SemanticQaContent,
   type SpeechContent,
+  type SpeechJudgeResult,
+  type SpeechWeaknessResponse,
   type SubmitReviewResponse,
 } from '@recall-flow/shared';
 import { and, asc, desc, eq, gte, lte, sql } from 'drizzle-orm';
@@ -428,6 +430,77 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
     };
 
     return c.json(stats);
+  });
+
+  router.get('/cards/:id/speech-weakness', (c) => {
+    const cardId = c.req.param('id');
+    const card = db.select().from(cards).where(eq(cards.id, cardId)).get();
+    if (!card || card.mode !== 'speech') {
+      const empty: SpeechWeaknessResponse = {
+        cardId,
+        hasHistory: false,
+        reviewedAt: null,
+        paragraphs: [],
+      };
+      return c.json(empty);
+    }
+
+    const content = parseCardContent('speech', JSON.parse(card.contentJson)) as SpeechContent;
+    const latestLog = db
+      .select()
+      .from(reviewLogs)
+      .where(and(eq(reviewLogs.cardId, cardId), eq(reviewLogs.mode, 'speech')))
+      .orderBy(desc(reviewLogs.reviewedAt))
+      .limit(1)
+      .get();
+
+    if (!latestLog) {
+      const empty: SpeechWeaknessResponse = {
+        cardId,
+        hasHistory: false,
+        reviewedAt: null,
+        paragraphs: [],
+      };
+      return c.json(empty);
+    }
+
+    try {
+      const parsedLog = JSON.parse(latestLog.resultJson) as {
+        passed?: boolean;
+        judgeResult?: SpeechJudgeResult;
+      };
+      const paraResults = parsedLog.judgeResult?.paragraphResults ?? [];
+      if (paraResults.length !== content.paragraphs.length) {
+        const empty: SpeechWeaknessResponse = {
+          cardId,
+          hasHistory: false,
+          reviewedAt: null,
+          paragraphs: [],
+        };
+        return c.json(empty);
+      }
+
+      const response: SpeechWeaknessResponse = {
+        cardId,
+        hasHistory: true,
+        reviewedAt: latestLog.reviewedAt,
+        paragraphs: paraResults.map((pr) => ({
+          index: pr.index,
+          passed: pr.passed,
+          coverage: pr.coverage,
+          missedKeywords: pr.missedKeywords ?? [],
+        })),
+      };
+      return c.json(response);
+    } catch {
+      const empty: SpeechWeaknessResponse = {
+        cardId,
+        hasHistory: false,
+        reviewedAt: null,
+        paragraphs: [],
+      };
+      return c.json(empty);
+    }
   });
 
   return router;

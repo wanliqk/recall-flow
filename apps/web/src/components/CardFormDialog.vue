@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import {
+  formatSpeechDraftText,
   parseClozeTemplate,
+  parseSpeechDraftText,
   splitTextIntoSemanticClauses,
   type CardDto,
   type CardMode,
@@ -13,7 +15,7 @@ import {
 } from '@recall-flow/shared';
 import { ElMessage } from 'element-plus';
 import { computed, reactive, ref, watch } from 'vue';
-import { extractExactKeywords } from '@/api/ai';
+import { extractExactKeywords, structureSpeechScript } from '@/api/ai';
 import { ApiClientError } from '@/api/client';
 import { createCard, updateCard } from '@/api/decks';
 
@@ -35,9 +37,14 @@ const visible = computed({
 
 const saving = ref(false);
 const extractingKeywords = ref(false);
+const structuringSpeech = ref(false);
 const errorMessage = ref('');
 const clauseTargetChars = ref(30);
-const exactTextBeforeSplit = ref<string | null>(null);
+const snapshotBeforeTransform = ref<{
+  items: string;
+  keywords: string;
+  cues: string;
+} | null>(null);
 
 const form = reactive<{
   mode: CardMode;
@@ -76,9 +83,14 @@ const form = reactive<{
 });
 
 const clozePreview = computed(() => parseClozeTemplate(form.clozeTemplate));
-const exactLineCount = computed(() => splitLines(form.exactItemsText).length);
+const parsedSpeechDraft = computed(() => parseSpeechDraftText(form.exactItemsText));
+const activeItemLines = computed(() =>
+  form.mode === 'speech' ? parsedSpeechDraft.value.paragraphs : splitLines(form.exactItemsText),
+);
+const exactLineCount = computed(() => activeItemLines.value.length);
+const speechSectionCount = computed(() => parsedSpeechDraft.value.sections.length);
 const longParagraphs = computed(() =>
-  splitLines(form.exactItemsText)
+  activeItemLines.value
     .map((line, idx) => ({ index: idx + 1, length: line.length }))
     .filter((row) => row.length > 60),
 );
@@ -88,8 +100,46 @@ const keywordLineMismatch = computed(() => {
   return exactLineCount.value > 0 && kwLines !== exactLineCount.value;
 });
 
+function saveTransformSnapshot() {
+  snapshotBeforeTransform.value = {
+    items: form.exactItemsText,
+    keywords: form.exactKeywordsText,
+    cues: form.speechCuesText,
+  };
+}
+
 function onSplitSemanticClauses() {
   if (!form.exactItemsText.trim()) return;
+
+  if (form.mode === 'speech' && parsedSpeechDraft.value.sections.length > 0) {
+    // Preserve ## 模块名 headings while splitting clauses inside each module
+    const { paragraphs, sections } = parsedSpeechDraft.value;
+    const rebuilt: string[] = [];
+    let totalClauses = 0;
+    for (const sec of sections) {
+      const secText = paragraphs.slice(sec.startIndex, sec.endIndex + 1).join('\n');
+      const secClauses = splitTextIntoSemanticClauses(secText, {
+        targetMaxChars: clauseTargetChars.value,
+      });
+      totalClauses += secClauses.length;
+      rebuilt.push(`## ${sec.title}\n${secClauses.join('\n')}`);
+    }
+    const nextText = rebuilt.join('\n\n');
+    if (nextText.trim() === form.exactItemsText.trim()) {
+      ElMessage.info('当前内容已经是合适的短句，无需再拆分');
+      return;
+    }
+    saveTransformSnapshot();
+    form.exactItemsText = nextText;
+    const hasExistingAnchors = Boolean(form.exactKeywordsText.trim() || form.speechCuesText.trim());
+    ElMessage.success(
+      hasExistingAnchors
+        ? `已保留 ${sections.length} 个模块并拆分为 ${totalClauses} 条短句，建议重新点击「AI 提取提词与锚点」对齐`
+        : `已保留 ${sections.length} 个模块并拆分为 ${totalClauses} 条短句`,
+    );
+    return;
+  }
+
   const clauses = splitTextIntoSemanticClauses(form.exactItemsText, {
     targetMaxChars: clauseTargetChars.value,
   });
@@ -99,7 +149,7 @@ function onSplitSemanticClauses() {
     ElMessage.info('当前内容已经是合适的短句，无需再拆分');
     return;
   }
-  exactTextBeforeSplit.value = form.exactItemsText;
+  saveTransformSnapshot();
   form.exactItemsText = nextText;
   const hasExistingAnchors = Boolean(form.exactKeywordsText.trim() || form.speechCuesText.trim());
   ElMessage.success(
@@ -107,6 +157,38 @@ function onSplitSemanticClauses() {
       ? `已拆分为 ${clauses.length} 条短句，建议重新点击「${form.mode === 'speech' ? 'AI 提取提词与锚点' : 'AI 提取关键词'}」对齐各段`
       : `已按意群拆分为 ${clauses.length} 条短句，可直接微调或撤销`,
   );
+}
+
+async function onAiStructureSpeech() {
+  const rawParagraphs = parsedSpeechDraft.value.paragraphs;
+  const rawText = rawParagraphs.join('\n').trim();
+  if (rawText.length < 10) {
+    ElMessage.warning('请先粘贴完整的讲稿内容（至少 10 个字）');
+    return;
+  }
+
+  structuringSpeech.value = true;
+  errorMessage.value = '';
+  try {
+    const res = await structureSpeechScript({
+      rawText,
+      prompt: form.prompt.trim() || undefined,
+    });
+    saveTransformSnapshot();
+    form.exactItemsText = formatSpeechDraftText(res.paragraphs, res.sections);
+    form.exactKeywordsText = res.keywords.map((row) => row.join(' · ')).join('\n');
+    form.speechCuesText = res.cues.map((row) => row.join(' · ')).join('\n');
+    ElMessage.success(
+      `AI 已将讲稿拆解为 ${res.sections.length} 个逻辑模块、${res.paragraphs.length} 条短句，并自动生成提词与锚点`,
+    );
+  } catch (err) {
+    errorMessage.value =
+      err instanceof ApiClientError
+        ? err.message
+        : 'AI 智能拆解失败，你也可以直接使用「本地短句拆分」或手动编辑';
+  } finally {
+    structuringSpeech.value = false;
+  }
 }
 
 function parseKeywordsText(text: string): string[][] {
@@ -121,7 +203,7 @@ function parseKeywordsText(text: string): string[][] {
 }
 
 async function onExtractKeywords() {
-  const items = splitLines(form.exactItemsText);
+  const items = activeItemLines.value;
   if (items.length === 0) {
     ElMessage.warning('请先填写标准条目');
     return;
@@ -151,9 +233,11 @@ async function onExtractKeywords() {
 }
 
 function onUndoSplit() {
-  if (exactTextBeforeSplit.value === null) return;
-  form.exactItemsText = exactTextBeforeSplit.value;
-  exactTextBeforeSplit.value = null;
+  if (!snapshotBeforeTransform.value) return;
+  form.exactItemsText = snapshotBeforeTransform.value.items;
+  form.exactKeywordsText = snapshotBeforeTransform.value.keywords;
+  form.speechCuesText = snapshotBeforeTransform.value.cues;
+  snapshotBeforeTransform.value = null;
 }
 
 watch(
@@ -161,7 +245,7 @@ watch(
   ([open, card]) => {
     if (!open) return;
     errorMessage.value = '';
-    exactTextBeforeSplit.value = null;
+    snapshotBeforeTransform.value = null;
     if (card) {
       form.mode = card.mode;
       form.title = card.title;
@@ -193,7 +277,7 @@ watch(
         form.notes = '';
       } else {
         const c = card.content as SpeechContent;
-        form.exactItemsText = (c.paragraphs ?? []).join('\n');
+        form.exactItemsText = formatSpeechDraftText(c.paragraphs ?? [], c.sections);
         form.exactKeywordsText = (c.keywords ?? []).map((row) => row.join(' · ')).join('\n');
         form.speechCuesText = (c.cues ?? []).map((row) => row.join(' · ')).join('\n');
         form.speechTargetDurationSec = c.targetDurationSec ?? 60;
@@ -287,9 +371,9 @@ async function onSubmit() {
       maxFollowUps: form.feynmanMaxFollowUps,
     };
   } else {
-    const paragraphs = splitLines(form.exactItemsText);
+    const { paragraphs, sections } = parseSpeechDraftText(form.exactItemsText);
     if (paragraphs.length === 0) {
-      errorMessage.value = '口述讲稿至少需要填写一段内容（每行一段）';
+      errorMessage.value = '口述讲稿至少需要填写一段内容';
       return;
     }
     const rawKwRows = form.exactKeywordsText.trim()
@@ -308,6 +392,7 @@ async function onSubmit() {
       paragraphs,
       keywords,
       cues,
+      sections,
       targetDurationSec: form.speechTargetDurationSec,
       ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
     };
@@ -391,32 +476,49 @@ async function onSubmit() {
               <span>
                 {{
                   form.mode === 'speech'
-                    ? `讲稿段落（每行一段 · 当前 ${exactLineCount} 段）`
+                    ? speechSectionCount > 0
+                      ? `讲稿内容（${speechSectionCount} 个模块 · ${exactLineCount} 句）`
+                      : `讲稿内容（当前 ${exactLineCount} 句）`
                     : `标准条目（每行一条 · 当前 ${exactLineCount} 条）`
                 }}
               </span>
               <div class="rf-split-tools">
-                <el-select v-model="clauseTargetChars" size="small" style="width: 108px">
+                <el-button
+                  v-if="form.mode === 'speech'"
+                  size="small"
+                  type="primary"
+                  :loading="structuringSpeech"
+                  :disabled="!form.exactItemsText.trim()"
+                  @click="onAiStructureSpeech"
+                >
+                  AI 智能拆解讲稿
+                </el-button>
+                <el-select
+                  v-if="form.mode === 'exact'"
+                  v-model="clauseTargetChars"
+                  size="small"
+                  style="width: 108px"
+                >
                   <el-option :value="22" label="较短 ~22字" />
                   <el-option :value="30" label="适中 ~30字" />
                   <el-option :value="42" label="较长 ~42字" />
                 </el-select>
                 <el-button
                   size="small"
-                  type="primary"
+                  :type="form.mode === 'exact' ? 'primary' : undefined"
                   plain
-                  :disabled="!form.exactItemsText.trim()"
+                  :disabled="!form.exactItemsText.trim() || structuringSpeech"
                   @click="onSplitSemanticClauses"
                 >
-                  按意群短句拆分
+                  {{ form.mode === 'speech' ? '本地短句拆分' : '按意群短句拆分' }}
                 </el-button>
                 <el-button
-                  v-if="exactTextBeforeSplit !== null"
+                  v-if="snapshotBeforeTransform !== null"
                   size="small"
                   text
                   @click="onUndoSplit"
                 >
-                  撤销拆分
+                  撤销拆解
                 </el-button>
               </div>
             </div>
@@ -425,11 +527,19 @@ async function onSubmit() {
             v-model="form.exactItemsText"
             type="textarea"
             :rows="7"
-            placeholder="可直接粘贴一整段文字，再点右上角「按意群短句拆分」自动按短句分行"
+            :placeholder="
+              form.mode === 'speech'
+                ? '直接粘贴整篇原始讲稿，点右上角「AI 智能拆解讲稿」即可自动划分逻辑模块、切分短句并生成提词与锚点'
+                : '可直接粘贴一整段文字，再点右上角「按意群短句拆分」自动按短句分行'
+            "
           />
           <el-alert
             v-if="longParagraphs.length > 0"
-            :title="`第 ${longParagraphs.map((p) => `${p.index}（${p.length}字）`).join('、')} ${form.mode === 'speech' ? '段' : '条'}偏长，滚雪球记忆会较吃力，建议点击上方「按意群短句拆分」拆成短意群`"
+            :title="
+              form.mode === 'speech'
+                ? `第 ${longParagraphs.map((p) => `${p.index}（${p.length}字）`).join('、')} 句偏长，建议点击上方「AI 智能拆解讲稿」自动划分模块与短句`
+                : `第 ${longParagraphs.map((p) => `${p.index}（${p.length}字）`).join('、')} 条偏长，滚雪球记忆会较吃力，建议点击上方「按意群短句拆分」拆成短意群`
+            "
             type="warning"
             show-icon
             :closable="false"

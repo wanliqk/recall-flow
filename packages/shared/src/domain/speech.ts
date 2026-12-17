@@ -1,3 +1,4 @@
+import type { SpeechSection } from '../schemas/card.js';
 import { normalizeExactText } from './exact.js';
 
 export interface SpeechParagraphResult {
@@ -124,4 +125,145 @@ export function judgeSpeechAnswer(
     usedKeywordMode: false,
     paragraphResults,
   };
+}
+
+const SECTION_HEADER_RE = /^#{1,3}\s+(.+)$/;
+
+/**
+ * Parses speech editor text that may contain `## 模块名` headings into
+ * flat paragraphs + contiguous semantic sections.
+ */
+export function parseSpeechDraftText(rawText: string): {
+  paragraphs: string[];
+  sections: SpeechSection[];
+} {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const paragraphs: string[] = [];
+  const sections: SpeechSection[] = [];
+  let currentTitle: string | null = null;
+  let currentStart = 0;
+
+  const flushSection = () => {
+    if (currentTitle !== null && paragraphs.length > currentStart) {
+      sections.push({
+        title: currentTitle,
+        startIndex: currentStart,
+        endIndex: paragraphs.length - 1,
+      });
+    }
+  };
+
+  for (const line of lines) {
+    const match = SECTION_HEADER_RE.exec(line);
+    if (match) {
+      if (currentTitle === null && paragraphs.length > 0) {
+        sections.push({
+          title: '开篇',
+          startIndex: 0,
+          endIndex: paragraphs.length - 1,
+        });
+      } else {
+        flushSection();
+      }
+      currentTitle = match[1]!.trim().slice(0, 40);
+      currentStart = paragraphs.length;
+    } else {
+      paragraphs.push(line);
+    }
+  }
+
+  flushSection();
+
+  return {
+    paragraphs,
+    sections: sections.length > 0 ? sections : [],
+  };
+}
+
+/**
+ * Formats paragraphs + optional semantic sections back into editable text
+ * with `## 模块名` section headers.
+ */
+export function formatSpeechDraftText(
+  paragraphs: string[],
+  sections?: SpeechSection[],
+): string {
+  if (!sections || sections.length === 0) {
+    return paragraphs.join('\n');
+  }
+
+  const resolved = resolveSpeechSections(paragraphs.length, sections);
+  if (resolved.length <= 1 && sections.length === 0) {
+    return paragraphs.join('\n');
+  }
+
+  return resolved
+    .map((sec) => {
+      const body = paragraphs.slice(sec.startIndex, sec.endIndex + 1).join('\n');
+      return `## ${sec.title}\n${body}`;
+    })
+    .join('\n\n');
+}
+
+/**
+ * Guarantees a valid, contiguous array of sections covering [0..paragraphCount-1].
+ */
+export function resolveSpeechSections(
+  paragraphCount: number,
+  sections?: SpeechSection[],
+): SpeechSection[] {
+  if (paragraphCount <= 0) return [];
+  if (!sections || sections.length === 0) {
+    return [{ title: '全部段落', startIndex: 0, endIndex: paragraphCount - 1 }];
+  }
+
+  const valid = sections
+    .filter(
+      (s) =>
+        s.title.trim().length > 0 &&
+        s.startIndex >= 0 &&
+        s.endIndex >= s.startIndex &&
+        s.endIndex < paragraphCount,
+    )
+    .sort((a, b) => a.startIndex - b.startIndex);
+
+  if (valid.length === 0) {
+    return [{ title: '全部段落', startIndex: 0, endIndex: paragraphCount - 1 }];
+  }
+
+  const normalized: SpeechSection[] = [];
+  let cursor = 0;
+  for (const sec of valid) {
+    if (sec.startIndex > cursor) {
+      normalized.push({
+        title: normalized.length === 0 ? '开篇' : `模块 ${normalized.length + 1}`,
+        startIndex: cursor,
+        endIndex: sec.startIndex - 1,
+      });
+    }
+    const start = Math.max(sec.startIndex, cursor);
+    if (start <= sec.endIndex) {
+      normalized.push({
+        title: sec.title.trim(),
+        startIndex: start,
+        endIndex: sec.endIndex,
+      });
+      cursor = sec.endIndex + 1;
+    }
+  }
+  if (cursor < paragraphCount) {
+    normalized.push({
+      title: `模块 ${normalized.length + 1}`,
+      startIndex: cursor,
+      endIndex: paragraphCount - 1,
+    });
+  }
+
+  return normalized.length > 0
+    ? normalized
+    : [{ title: '全部段落', startIndex: 0, endIndex: paragraphCount - 1 }];
 }

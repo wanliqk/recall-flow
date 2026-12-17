@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeExactLineDiff,
+  formatSpeechDraftText,
   judgeClozeAnswer,
   judgeExactAnswer,
   judgeSpeechAnswer,
   normalizeExactText,
   parseClozeTemplate,
+  parseSpeechDraftText,
+  resolveSpeechSections,
   splitTextIntoSemanticClauses,
 } from '../index.js';
 
@@ -167,5 +170,33 @@ describe('speech presentation anchor judge', () => {
       passThreshold: 1,
     });
     expect(chunkMiss.passed).toBe(false);
+  });
+
+  it('parses, formats, and resolves semantic speech sections cleanly', () => {
+    const draft = [
+      '## 个人背景',
+      '大家好，我叫赵万里。',
+      '长期专注企业级应用开发。',
+      '',
+      '## 技术能力',
+      '主力使用 Python、Java 和 Vue 3。',
+    ].join('\n');
+
+    const parsed = parseSpeechDraftText(draft);
+    expect(parsed.paragraphs).toHaveLength(3);
+    expect(parsed.sections).toEqual([
+      { title: '个人背景', startIndex: 0, endIndex: 1 },
+      { title: '技术能力', startIndex: 2, endIndex: 2 },
+    ]);
+
+    const formatted = formatSpeechDraftText(parsed.paragraphs, parsed.sections);
+    expect(formatted).toContain('## 个人背景');
+    expect(formatted).toContain('## 技术能力');
+    expect(parseSpeechDraftText(formatted)).toEqual(parsed);
+
+    // Fallback for legacy cards with no sections
+    expect(resolveSpeechSections(4, [])).toEqual([
+      { title: '全部段落', startIndex: 0, endIndex: 3 },
+    ]);
   });
 });

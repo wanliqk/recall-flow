@@ -16,6 +16,8 @@ import {
   type HintResponse,
   type SemanticJudgeResult,
   type SemanticQaContent,
+  type SpeechSection,
+  type StructureSpeechResponse,
 } from '@recall-flow/shared';
 import { z } from 'zod';
 import { toAiStatusResponse, type AiGatewayConfig } from './config.js';
@@ -52,6 +54,96 @@ const KeywordsEnvelopeSchema = z.object({
   keywords: z.array(z.array(z.string())),
   cues: z.array(z.array(z.string())).optional(),
 });
+
+const StructuredSpeechEnvelopeSchema = z.object({
+  sections: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1),
+        clauses: z
+          .array(
+            z.object({
+              text: z.string().trim().min(1),
+              keywords: z.array(z.string()).default([]),
+              cues: z.array(z.string()).default([]),
+            }),
+          )
+          .min(1),
+      }),
+    )
+    .min(1),
+});
+
+function cleanVerbatimKeywords(item: string, rawKeywords: string[]): string[] {
+  const itemNorm = normalizeExactText(item);
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+
+  const pushIfValid = (candidate: string) => {
+    const trimmed = candidate.trim();
+    const norm = normalizeExactText(trimmed);
+    if (!norm || seen.has(norm)) return;
+    if (itemNorm.includes(norm)) {
+      seen.add(norm);
+      cleaned.push(trimmed);
+    }
+  };
+
+  const trySplitCompound = (candidate: string): string[] | null => {
+    const sepRe = /(?:、|，|,|以及|并且|\s+and\s+|\s*&\s*|[和与及])/i;
+    if (!sepRe.test(candidate)) return null;
+    const parts = candidate
+      .split(sepRe)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (parts.length < 2) return null;
+    const allMeaningfulAndVerbatim = parts.every((p) => {
+      const hasAscii = /[A-Za-z0-9]/.test(p);
+      if (!hasAscii && p.length < 2) return false;
+      const norm = normalizeExactText(p);
+      return Boolean(norm) && itemNorm.includes(norm);
+    });
+    return allMeaningfulAndVerbatim ? parts : null;
+  };
+
+  for (const kw of rawKeywords) {
+    const trimmed = kw.trim();
+    if (!trimmed) continue;
+    const kwNorm = normalizeExactText(trimmed);
+    if (kwNorm && itemNorm.includes(kwNorm)) {
+      const atomicParts = trySplitCompound(trimmed);
+      if (atomicParts) {
+        for (const part of atomicParts) {
+          pushIfValid(part);
+        }
+      } else {
+        pushIfValid(trimmed);
+      }
+    } else {
+      // Repair paraphrased tokens like "Agent开发" -> extract verbatim sub-tokens (e.g. "Agent") present in original
+      const subTokens = trimmed.match(/[A-Za-z0-9][A-Za-z0-9._+-]*|[\u4e00-\u9fa5]{2,}/g) ?? [];
+      for (const sub of subTokens) {
+        pushIfValid(sub);
+      }
+    }
+  }
+
+  const capped = cleaned.slice(0, 12);
+  return capped.length > 0 ? capped : [item.slice(0, Math.min(4, item.length))];
+}
+
+function cleanAbstractCues(
+  rawCues: string[],
+  cleanedKeywords: string[],
+  clauseIndex: number,
+): string[] {
+  const kwNormSet = new Set(cleanedKeywords.map((k) => normalizeExactText(k)));
+  const cleaned = rawCues
+    .map((c) => c.trim())
+    .filter((c) => c.length > 0 && !kwNormSet.has(normalizeExactText(c)))
+    .slice(0, 5);
+  return cleaned.length > 0 ? cleaned : [`第 ${clauseIndex + 1} 段要点（${cleanedKeywords.length} 项）`];
+}
 
 export function extractJsonFromText(raw: string): unknown {
   const trimmed = raw.trim();
@@ -177,77 +269,80 @@ export class AiGateway {
     const parsed = KeywordsEnvelopeSchema.parse(extractJsonFromText(raw));
 
     // 1. Guarantee 1-to-1 alignment AND verbatim substring safety for keywords
-    const keywords = items.map((item, idx) => {
-      const itemNorm = normalizeExactText(item);
-      const row = parsed.keywords[idx] ?? [];
-      const seen = new Set<string>();
-      const cleaned: string[] = [];
-
-      const pushIfValid = (candidate: string) => {
-        const trimmed = candidate.trim();
-        const norm = normalizeExactText(trimmed);
-        if (!norm || seen.has(norm)) return;
-        if (itemNorm.includes(norm)) {
-          seen.add(norm);
-          cleaned.push(trimmed);
-        }
-      };
-
-      const trySplitCompound = (candidate: string): string[] | null => {
-        const sepRe = /(?:、|，|,|以及|并且|\s+and\s+|\s*&\s*|[和与及])/i;
-        if (!sepRe.test(candidate)) return null;
-        const parts = candidate
-          .split(sepRe)
-          .map((p) => p.trim())
-          .filter(Boolean);
-        if (parts.length < 2) return null;
-        const allMeaningfulAndVerbatim = parts.every((p) => {
-          const hasAscii = /[A-Za-z0-9]/.test(p);
-          if (!hasAscii && p.length < 2) return false;
-          const norm = normalizeExactText(p);
-          return Boolean(norm) && itemNorm.includes(norm);
-        });
-        return allMeaningfulAndVerbatim ? parts : null;
-      };
-
-      for (const kw of row) {
-        const trimmed = kw.trim();
-        if (!trimmed) continue;
-        const kwNorm = normalizeExactText(trimmed);
-        if (kwNorm && itemNorm.includes(kwNorm)) {
-          const atomicParts = trySplitCompound(trimmed);
-          if (atomicParts) {
-            for (const part of atomicParts) {
-              pushIfValid(part);
-            }
-          } else {
-            pushIfValid(trimmed);
-          }
-        } else {
-          // Repair paraphrased tokens like "Agent开发" -> extract verbatim sub-tokens (e.g. "Agent") present in original
-          const subTokens = trimmed.match(/[A-Za-z0-9][A-Za-z0-9._+-]*|[\u4e00-\u9fa5]{2,}/g) ?? [];
-          for (const sub of subTokens) {
-            pushIfValid(sub);
-          }
-        }
-      }
-
-      const capped = cleaned.slice(0, 12);
-      return capped.length > 0 ? capped : [item.slice(0, Math.min(4, item.length))];
-    });
+    const keywords = items.map((item, idx) =>
+      cleanVerbatimKeywords(item, parsed.keywords[idx] ?? []),
+    );
 
     // 2. Clean abstract structure cues (never leaking exact keyword tokens if identical)
-    const cues = items.map((_, idx) => {
-      const kwNormSet = new Set((keywords[idx] ?? []).map((k) => normalizeExactText(k)));
-      const rawCues = parsed.cues?.[idx] ?? [];
-      const cleaned = rawCues
-        .map((c) => c.trim())
-        .filter((c) => c.length > 0 && !kwNormSet.has(normalizeExactText(c)))
-        .slice(0, 5);
-      return cleaned.length > 0 ? cleaned : [`第 ${idx + 1} 段要点（${(keywords[idx] ?? []).length} 项）`];
-    });
+    const cues = items.map((_, idx) =>
+      cleanAbstractCues(parsed.cues?.[idx] ?? [], keywords[idx] ?? [], idx),
+    );
 
     return { keywords, cues };
+  }
+
+  async structureSpeech(rawText: string, prompt?: string): Promise<StructureSpeechResponse> {
+    const scenarioCfg = this.config.note_to_cards.configured
+      ? this.config.note_to_cards
+      : this.config.hint;
+    const raw = await this.transport.complete(scenarioCfg, {
+      temperature: 0.1,
+      jsonMode: true,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            '你是演讲与口述记忆结构化专家。用户会发给你一整篇原始口述讲稿（如自我介绍、项目介绍、演讲汇报），请你一次性完成以下 4 项结构化拆解，彻底减轻背诵者的排版与记忆负担：',
+            '1) 语义模块划分（sections）：按演讲逻辑将全文自然划分为 2-6 个内容模块（如「个人背景」「技术能力」「项目经验」「求职意愿」），每个模块 title 简短精炼（2-6 字）。',
+            '2) 模块内意群短句切分（clauses）：将每个模块内的文本按自然语义/停顿切分为好背的口述短句（每句约 20-45 字，单模块一般 2-6 句）。【严格忠实原文】：每句 text 必须直接保留原文措辞与顺序，不增删、不改写、不漏句。',
+            '3) 原子必讲锚点（keywords）：每句提取 2-5 个原子短词（严格 2-8 字或 1-2 个英文术语，必须是该句 text 的真实连续原文子串，绝不包含「和/与/及/以及/并/、」等连接词，不提取整句长短语）。',
+            '4) 抽象结构提词（cues）：每句生成 2-3 个抽象逻辑维度标签（如「主力语言」「部署能力」「覆盖规模」），【绝对不能】剧透具体技术栈名称、具体数字、人名或原文锚点词。',
+            '严格返回 JSON：{"sections": [{"title": "模块名", "clauses": [{"text": "原文短句", "keywords": ["锚点1", "锚点2"], "cues": ["抽象线索1", "抽象线索2"]}]}]}',
+          ].join('\n'),
+        },
+        {
+          role: 'user',
+          content: JSON.stringify({
+            prompt: prompt ?? '',
+            rawText,
+          }),
+        },
+      ],
+    });
+
+    const parsed = StructuredSpeechEnvelopeSchema.parse(extractJsonFromText(raw));
+
+    const paragraphs: string[] = [];
+    const keywords: string[][] = [];
+    const cues: string[][] = [];
+    const sections: SpeechSection[] = [];
+
+    for (const sec of parsed.sections) {
+      const startIndex = paragraphs.length;
+      for (const clause of sec.clauses) {
+        const text = clause.text.trim();
+        if (!text) continue;
+        const clauseIdx = paragraphs.length;
+        const cleanedKw = cleanVerbatimKeywords(text, clause.keywords);
+        const cleanedCues = cleanAbstractCues(clause.cues, cleanedKw, clauseIdx);
+        paragraphs.push(text);
+        keywords.push(cleanedKw);
+        cues.push(cleanedCues);
+      }
+      if (paragraphs.length > startIndex) {
+        sections.push({
+          title: sec.title.trim().slice(0, 40),
+          startIndex,
+          endIndex: paragraphs.length - 1,
+        });
+      }
+    }
+
+    if (paragraphs.length === 0) {
+      throw new AiTransportError('AI_UNAVAILABLE', 'AI 拆解结果为空，请重试');
+    }
+
+    return { paragraphs, keywords, cues, sections };
   }
 
   async judgeSemanticAnswer(

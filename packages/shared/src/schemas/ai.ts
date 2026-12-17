@@ -87,6 +87,33 @@ export const ExtractKeywordsResponseSchema = z.object({
 
 export type ExtractKeywordsResponse = z.infer<typeof ExtractKeywordsResponseSchema>;
 
+// 2c. AI one-click speech structuring (semantic modules + short clauses + cues + atomic keywords)
+export const StructureSpeechRequestSchema = z.object({
+  rawText: z
+    .string()
+    .trim()
+    .min(10, '讲稿内容至少需要 10 个字')
+    .max(12000, '单次讲稿不超过 12000 字'),
+  prompt: z.string().max(4000).optional(),
+});
+
+export type StructureSpeechRequest = z.infer<typeof StructureSpeechRequestSchema>;
+
+export const StructureSpeechResponseSchema = z.object({
+  paragraphs: z.array(z.string()),
+  keywords: z.array(z.array(z.string())),
+  cues: z.array(z.array(z.string())),
+  sections: z.array(
+    z.object({
+      title: z.string(),
+      startIndex: z.number().int().min(0),
+      endIndex: z.number().int().min(0),
+    }),
+  ),
+});
+
+export type StructureSpeechResponse = z.infer<typeof StructureSpeechResponseSchema>;
+
 // 3. Semantic QA 4-state judge
 export const SemanticVerdictSchema = z.enum([
   'correct',

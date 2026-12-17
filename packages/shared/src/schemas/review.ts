@@ -157,3 +157,17 @@ export interface ReviewStatsResponse {
   totalDecksCount: number;
   recentLogs: ReviewLogSummary[];
 }
+
+export interface SpeechLastParagraphStatus {
+  index: number;
+  passed: boolean;
+  coverage: number;
+  missedKeywords: string[];
+}
+
+export interface SpeechWeaknessResponse {
+  cardId: string;
+  hasHistory: boolean;
+  reviewedAt: number | null;
+  paragraphs: SpeechLastParagraphStatus[];
+}

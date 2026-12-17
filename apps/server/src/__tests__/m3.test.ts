@@ -522,4 +522,114 @@ describe('M3 AI gateway, 3-level hints, semantic QA, Feynman, and note-to-cards 
     const batchBody = await batchRes.json();
     expect(batchBody.items).toHaveLength(2);
   });
+
+  it('structures raw speech scripts into semantic modules via AI and reports historical weak paragraphs', async () => {
+    const mockTransport: AiTransport = {
+      async complete(_cfg, options) {
+        const sys = options.messages[0]?.content ?? '';
+        if (sys.includes('演讲与口述记忆结构化专家')) {
+          return JSON.stringify({
+            sections: [
+              {
+                title: '个人背景',
+                clauses: [
+                  {
+                    text: '大家好，我叫赵万里，专注企业级应用开发。',
+                    keywords: ['赵万里', '企业级应用开发'],
+                    cues: ['开场问候', '核心领域'],
+                  },
+                ],
+              },
+              {
+                title: '项目经验',
+                clauses: [
+                  {
+                    text: '基于 LangGraph 和 MCP 独立开发了商户运营智能体平台。',
+                    keywords: ['LangGraph 和 MCP', '商户运营智能体平台'],
+                    cues: ['技术框架', '核心产出'],
+                  },
+                  {
+                    text: '目前已上线覆盖六十家门店。',
+                    keywords: ['六十家门店'],
+                    cues: ['覆盖规模'],
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        return '{}';
+      },
+      async *stream() {
+        yield '';
+      },
+    };
+
+    const gateway = new AiGateway(createConfiguredAiConfig(), mockTransport);
+    const { app, headers, deck } = await bootstrapApp(gateway);
+
+    // 1. One-click AI structuring
+    const structRes = await app.request('/api/ai/structure-speech', {
+      method: 'POST',
+      headers: headers(true),
+      body: JSON.stringify({
+        rawText: '大家好，我叫赵万里，专注企业级应用开发。基于 LangGraph 和 MCP 独立开发了商户运营智能体平台。目前已上线覆盖六十家门店。',
+      }),
+    });
+    expect(structRes.status).toBe(200);
+    const structured = await structRes.json();
+    expect(structured.sections).toEqual([
+      { title: '个人背景', startIndex: 0, endIndex: 0 },
+      { title: '项目经验', startIndex: 1, endIndex: 2 },
+    ]);
+    expect(structured.paragraphs).toHaveLength(3);
+    // Compound "LangGraph 和 MCP" is automatically split into atomic anchors
+    expect(structured.keywords[1]).toEqual(['LangGraph', 'MCP', '商户运营智能体平台']);
+
+    // 2. Create speech card with sections & submit an incomplete blind attempt
+    const speechCard = (
+      await (
+        await app.request('/api/cards', {
+          method: 'POST',
+          headers: headers(true),
+          body: JSON.stringify({
+            deckId: deck.id,
+            mode: 'speech',
+            title: '结构化自我介绍',
+            prompt: '脱稿口述自我介绍',
+            content: {
+              paragraphs: structured.paragraphs,
+              keywords: structured.keywords,
+              cues: structured.cues,
+              sections: structured.sections,
+              targetDurationSec: 60,
+            },
+          }),
+        })
+      ).json()
+    ).card;
+
+    await app.request('/api/review/submit', {
+      method: 'POST',
+      headers: headers(true),
+      body: JSON.stringify({
+        cardId: speechCard.id,
+        mode: 'speech',
+        userSpeech: '大家好我叫赵万里，做企业级应用开发。用 LangGraph 和 MCP 做了商户运营智能体平台。',
+      }),
+    });
+
+    // 3. Historical weakness API identifies paragraph 2 ("六十家门店") as weak
+    const weakRes = await app.request(`/api/review/cards/${speechCard.id}/speech-weakness`, {
+      headers: headers(),
+    });
+    expect(weakRes.status).toBe(200);
+    const weakBody = await weakRes.json();
+    expect(weakBody.hasHistory).toBe(true);
+    expect(weakBody.paragraphs).toHaveLength(3);
+    expect(weakBody.paragraphs[0].passed).toBe(true);
+    expect(weakBody.paragraphs[1].passed).toBe(true);
+    expect(weakBody.paragraphs[2].passed).toBe(false);
+    expect(weakBody.paragraphs[2].missedKeywords).toContain('六十家门店');
+  });
 });

@@ -6,6 +6,7 @@ import type {
   DeckSummary,
   ReviewQueueResponse,
   ReviewStatsResponse,
+  SpeechWeaknessResponse,
   SubmitReviewRequest,
   SubmitReviewResponse,
   UpdateCardRequest,
@@ -116,4 +117,8 @@ export function submitReview(payload: SubmitReviewRequest) {
 
 export function fetchReviewStats() {
   return apiRequest<ReviewStatsResponse>('/api/review/stats');
+}
+
+export function fetchSpeechWeakness(cardId: string) {
+  return apiRequest<SpeechWeaknessResponse>(`/api/review/cards/${cardId}/speech-weakness`);
 }

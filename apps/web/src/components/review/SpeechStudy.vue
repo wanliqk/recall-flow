@@ -3,6 +3,7 @@ import {
   judgeSpeechAnswer,
   normalizeChineseNumerals,
   normalizeExactText,
+  resolveSpeechSections,
   type CardDto,
   type SpeechContent,
   type SpeechJudgeResult,
@@ -10,7 +11,7 @@ import {
 } from '@recall-flow/shared';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ApiClientError } from '@/api/client';
-import { submitReview } from '@/api/decks';
+import { fetchSpeechWeakness, submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
 
@@ -32,6 +33,13 @@ const targetSec = computed(() => content.value.targetDurationSec ?? 60);
 type SubMode = 'full' | 'chunked';
 type CueMode = 'off' | 'structure';
 type ChunkStage = 'preview' | 'practice_current' | 'practice_cumulative';
+type ParaMastery = 'unpracticed' | 'weak' | 'mastered';
+
+interface ParaStatusEntry {
+  status: ParaMastery;
+  coverage?: number;
+  fromHistory?: boolean;
+}
 
 const subMode = ref<SubMode>('full');
 const cueMode = ref<CueMode>('off');
@@ -40,6 +48,9 @@ const chunkStage = ref<ChunkStage>('preview');
 const chunkSpeechText = ref('');
 const chunkJudgeResult = ref<SpeechJudgeResult | null>(null);
 const peekVisible = ref(false);
+const weakFocusOnly = ref(false);
+const paragraphStatusMap = ref<Record<number, ParaStatusEntry>>({});
+const historyWeakCount = ref(0);
 
 const userSpeech = ref('');
 const fullPracticeResult = ref<SpeechJudgeResult | null>(null);
@@ -166,13 +177,108 @@ function collectMatchedKeywords(res: SpeechJudgeResult): string[] {
 
 const hasSavedCues = computed(() => cues.value.some((row) => row.length > 0));
 
+const resolvedSections = computed(() =>
+  resolveSpeechSections(paragraphs.value.length, content.value.sections),
+);
+const hasMultiSections = computed(() => resolvedSections.value.length > 1);
+
+const currentSectionIndex = computed(() => {
+  const idx = resolvedSections.value.findIndex(
+    (sec) => chunkIndex.value >= sec.startIndex && chunkIndex.value <= sec.endIndex,
+  );
+  return idx >= 0 ? idx : 0;
+});
+
+const currentSection = computed(
+  () =>
+    resolvedSections.value[currentSectionIndex.value] ?? {
+      title: '全部段落',
+      startIndex: 0,
+      endIndex: Math.max(0, paragraphs.value.length - 1),
+    },
+);
+
+const nextSection = computed(() => resolvedSections.value[currentSectionIndex.value + 1] ?? null);
+
+const sectionOffset = computed(() => Math.max(0, chunkIndex.value - currentSection.value.startIndex));
+
+const sectionLength = computed(
+  () => currentSection.value.endIndex - currentSection.value.startIndex + 1,
+);
+
+const canSnowballCurrentSection = computed(() => chunkIndex.value > currentSection.value.startIndex);
+
+function getParaStatus(idx: number): ParaStatusEntry {
+  return paragraphStatusMap.value[idx] ?? { status: 'unpracticed' };
+}
+
+const weakIndices = computed(() =>
+  paragraphs.value
+    .map((_, idx) => idx)
+    .filter((idx) => getParaStatus(idx).status === 'weak'),
+);
+
+const masteredCount = computed(
+  () =>
+    paragraphs.value.filter((_, idx) => getParaStatus(idx).status === 'mastered').length,
+);
+
+const sectionSummaries = computed(() =>
+  resolvedSections.value.map((sec, sIdx) => {
+    let mastered = 0;
+    let weak = 0;
+    const total = sec.endIndex - sec.startIndex + 1;
+    for (let i = sec.startIndex; i <= sec.endIndex; i++) {
+      const st = getParaStatus(i).status;
+      if (st === 'mastered') mastered += 1;
+      else if (st === 'weak') weak += 1;
+    }
+    return {
+      ...sec,
+      sectionIndex: sIdx,
+      total,
+      mastered,
+      weak,
+      allMastered: total > 0 && mastered === total,
+    };
+  }),
+);
+
+const visibleChunkIndices = computed(() => {
+  if (weakFocusOnly.value && weakIndices.value.length > 0) {
+    return weakIndices.value;
+  }
+  const indices: number[] = [];
+  for (let i = currentSection.value.startIndex; i <= currentSection.value.endIndex; i++) {
+    indices.push(i);
+  }
+  return indices;
+});
+
+const nextWeakIndex = computed(() => {
+  if (weakIndices.value.length === 0) return null;
+  const after = weakIndices.value.find((i) => i > chunkIndex.value);
+  if (after !== undefined) return after;
+  const before = weakIndices.value.find((i) => i !== chunkIndex.value);
+  return before ?? null;
+});
+
+function sectionTitleForIndex(absIdx: number): string {
+  const sec = resolvedSections.value.find((s) => absIdx >= s.startIndex && absIdx <= s.endIndex);
+  return sec?.title ?? '';
+}
+
 const judgeResult = computed(
   () => (result.value?.judgeResult as SpeechJudgeResult | undefined) ?? null,
 );
 
+const chunkRangeStart = computed(() =>
+  chunkStage.value === 'practice_cumulative' ? currentSection.value.startIndex : chunkIndex.value,
+);
+
 const chunkTargetParagraphs = computed(() => {
   if (chunkStage.value === 'practice_cumulative') {
-    return paragraphs.value.slice(0, chunkIndex.value + 1);
+    return paragraphs.value.slice(currentSection.value.startIndex, chunkIndex.value + 1);
   }
   const single = paragraphs.value[chunkIndex.value];
   return single ? [single] : [];
@@ -180,7 +286,7 @@ const chunkTargetParagraphs = computed(() => {
 
 const chunkTargetKeywords = computed(() => {
   if (chunkStage.value === 'practice_cumulative') {
-    return keywords.value.slice(0, chunkIndex.value + 1);
+    return keywords.value.slice(currentSection.value.startIndex, chunkIndex.value + 1);
   }
   return [keywords.value[chunkIndex.value] ?? []];
 });
@@ -189,8 +295,10 @@ const isCoveringAllParagraphs = computed(
   () => chunkTargetParagraphs.value.length === paragraphs.value.length,
 );
 
+const isAtSectionEnd = computed(() => chunkIndex.value === currentSection.value.endIndex);
+
 const chunkPeekRows = computed(() => {
-  const startNum = chunkStage.value === 'practice_current' ? chunkIndex.value + 1 : 1;
+  const startNum = chunkRangeStart.value + 1;
   const text = chunkSpeechText.value.trim();
   if (!peekVisible.value || !text) {
     return chunkTargetParagraphs.value.map((para, idx) => ({
@@ -214,15 +322,16 @@ const chunkPeekRows = computed(() => {
 
 // Build abstract structure teleprompter rows — NEVER leaks verbatim grading keywords!
 function buildStructureRows(startIdx: number, count: number) {
-  const rows: Array<{ num: number; cues: string[]; fallback: boolean }> = [];
+  const rows: Array<{ absIdx: number; num: number; cues: string[]; fallback: boolean }> = [];
   for (let offset = 0; offset < count; offset++) {
     const absIdx = startIdx + offset;
     const saved = cues.value[absIdx] ?? [];
     if (saved.length > 0) {
-      rows.push({ num: absIdx + 1, cues: saved, fallback: false });
+      rows.push({ absIdx, num: absIdx + 1, cues: saved, fallback: false });
     } else {
       const kwCount = (keywords.value[absIdx] ?? []).length;
       rows.push({
+        absIdx,
         num: absIdx + 1,
         cues: [kwCount > 0 ? `第 ${absIdx + 1} 段（需覆盖 ${kwCount} 个核心要点）` : `第 ${absIdx + 1} 段`],
         fallback: true,
@@ -232,11 +341,67 @@ function buildStructureRows(startIdx: number, count: number) {
   return rows;
 }
 
-const fullStructureRows = computed(() => buildStructureRows(0, paragraphs.value.length));
-const chunkStructureRows = computed(() => {
-  const start = chunkStage.value === 'practice_current' ? chunkIndex.value : 0;
-  return buildStructureRows(start, chunkTargetParagraphs.value.length);
+const fullCueDoneSet = computed(() => {
+  const done = new Set<number>();
+  if (cueMode.value !== 'structure' || subMode.value !== 'full') return done;
+  const text = userSpeech.value.trim();
+  if (!text) return done;
+  const live = judgeSpeechAnswer(paragraphs.value, keywords.value, text, { passThreshold: 1 });
+  for (const pr of live.paragraphResults) {
+    if (pr.passed) done.add(pr.index);
+  }
+  return done;
 });
+
+const fullStructureGroups = computed(() =>
+  resolvedSections.value.map((sec) => ({
+    title: sec.title,
+    rows: buildStructureRows(sec.startIndex, sec.endIndex - sec.startIndex + 1),
+  })),
+);
+
+const chunkStructureRows = computed(() =>
+  buildStructureRows(chunkRangeStart.value, chunkTargetParagraphs.value.length),
+);
+
+function updateParagraphStatusesFromJudge(startIdx: number, res: SpeechJudgeResult) {
+  const next = { ...paragraphStatusMap.value };
+  for (const pr of res.paragraphResults) {
+    const absIdx = startIdx + pr.index;
+    next[absIdx] = {
+      status: pr.passed ? 'mastered' : 'weak',
+      coverage: pr.coverage,
+      fromHistory: false,
+    };
+  }
+  paragraphStatusMap.value = next;
+  if (weakFocusOnly.value && weakIndices.value.length === 0) {
+    weakFocusOnly.value = false;
+  }
+}
+
+async function loadHistoricalWeakness(cardId: string) {
+  try {
+    const res = await fetchSpeechWeakness(cardId);
+    if (props.card.id !== cardId || !res.hasHistory) return;
+    const next: Record<number, ParaStatusEntry> = { ...paragraphStatusMap.value };
+    let weakCount = 0;
+    for (const pr of res.paragraphs) {
+      if (!pr.passed && !next[pr.index]) {
+        next[pr.index] = {
+          status: 'weak',
+          coverage: pr.coverage,
+          fromHistory: true,
+        };
+        weakCount += 1;
+      }
+    }
+    paragraphStatusMap.value = next;
+    historyWeakCount.value = weakCount;
+  } catch {
+    // Non-critical enhancement; ignore transient fetch failure
+  }
+}
 
 function resetChunk() {
   chunkStage.value = 'preview';
@@ -250,6 +415,9 @@ function resetState() {
   subMode.value = 'full';
   cueMode.value = 'off';
   chunkIndex.value = 0;
+  weakFocusOnly.value = false;
+  paragraphStatusMap.value = {};
+  historyWeakCount.value = 0;
   resetChunk();
   userSpeech.value = '';
   fullPracticeResult.value = null;
@@ -257,14 +425,20 @@ function resetState() {
   submitError.value = '';
   result.value = null;
   startedAt.value = Date.now();
+  void loadHistoricalWeakness(props.card.id);
 }
 
 watch(() => props.card.id, resetState, { immediate: true });
 
-watch(subMode, () => {
-  chunkIndex.value = 0;
-  resetChunk();
-  fullPracticeResult.value = null;
+watch(subMode, (mode) => {
+  if (mode === 'chunked') {
+    resetChunk();
+    fullPracticeResult.value = null;
+  } else {
+    weakFocusOnly.value = false;
+    resetChunk();
+    fullPracticeResult.value = null;
+  }
 });
 
 watch(cueMode, () => {
@@ -294,12 +468,14 @@ function startChunkPractice(stage: 'practice_current' | 'practice_cumulative') {
 
 function checkChunkSpeech() {
   // Chunk snowball practice requires 100% anchor coverage before advancing
-  chunkJudgeResult.value = judgeSpeechAnswer(
+  const res = judgeSpeechAnswer(
     chunkTargetParagraphs.value,
     chunkTargetKeywords.value,
     chunkSpeechText.value,
     { passThreshold: 1 },
   );
+  chunkJudgeResult.value = res;
+  updateParagraphStatusesFromJudge(chunkRangeStart.value, res);
 }
 
 function retryChunkBlind() {
@@ -307,17 +483,62 @@ function retryChunkBlind() {
   chunkJudgeResult.value = null;
 }
 
+function jumpToChunk(index: number) {
+  if (index < 0 || index >= paragraphs.value.length) return;
+  chunkIndex.value = index;
+  resetChunk();
+}
+
+function selectSection(sectionIdx: number) {
+  const sec = resolvedSections.value[sectionIdx];
+  if (!sec) return;
+  weakFocusOnly.value = false;
+  // Jump to the first weak or unpracticed paragraph in this module, else start of module
+  let target = sec.startIndex;
+  for (let i = sec.startIndex; i <= sec.endIndex; i++) {
+    if (getParaStatus(i).status !== 'mastered') {
+      target = i;
+      break;
+    }
+  }
+  jumpToChunk(target);
+}
+
+function toggleWeakFocus() {
+  if (weakFocusOnly.value) {
+    weakFocusOnly.value = false;
+    return;
+  }
+  if (weakIndices.value.length === 0) return;
+  weakFocusOnly.value = true;
+  if (!weakIndices.value.includes(chunkIndex.value)) {
+    jumpToChunk(weakIndices.value[0]!);
+  }
+}
+
+function startWeakDrillFromFull() {
+  if (weakIndices.value.length === 0) return;
+  fullPracticeResult.value = null;
+  subMode.value = 'chunked';
+  weakFocusOnly.value = true;
+  jumpToChunk(weakIndices.value[0]!);
+}
+
+function goNextWeakChunk() {
+  if (nextWeakIndex.value !== null) {
+    jumpToChunk(nextWeakIndex.value);
+  }
+}
+
 function goNextChunk() {
   if (chunkIndex.value < paragraphs.value.length - 1) {
-    chunkIndex.value += 1;
-    resetChunk();
+    jumpToChunk(chunkIndex.value + 1);
   }
 }
 
 function goPrevChunk() {
   if (chunkIndex.value > 0) {
-    chunkIndex.value -= 1;
-    resetChunk();
+    jumpToChunk(chunkIndex.value - 1);
   }
 }
 
@@ -329,7 +550,9 @@ function runFullTeleprompterPractice() {
   }
   submitError.value = '';
   stopStopwatch();
-  fullPracticeResult.value = judgeSpeechAnswer(paragraphs.value, keywords.value, userSpeech.value);
+  const res = judgeSpeechAnswer(paragraphs.value, keywords.value, userSpeech.value);
+  fullPracticeResult.value = res;
+  updateParagraphStatusesFromJudge(0, res);
 }
 
 function retryFullPractice() {
@@ -365,6 +588,9 @@ async function submitOfficialBlindToServer(text: string) {
       ...(props.practiceOnly ? { practiceOnly: true } : {}),
     });
     result.value = res;
+    if (res.judgeResult) {
+      updateParagraphStatusesFromJudge(0, res.judgeResult as SpeechJudgeResult);
+    }
   } catch (err) {
     submitError.value =
       err instanceof ApiClientError ? err.message : '提交失败，你的口述内容已保留，请重试';
@@ -411,13 +637,94 @@ function submitBlindChunkPassedToFsrs() {
 
     <!-- Chunked snowball speech practice -->
     <div v-if="subMode === 'chunked' && !result" class="rf-chunk-box">
+      <!-- Module & Paragraph Mastery Map -->
+      <div class="rf-mastery-map">
+        <div v-if="hasMultiSections" class="rf-section-tabs">
+          <button
+            v-for="sec in sectionSummaries"
+            :key="sec.sectionIndex"
+            type="button"
+            class="rf-section-tab"
+            :class="{
+              'is-active': !weakFocusOnly && sec.sectionIndex === currentSectionIndex,
+              'is-done': sec.allMastered,
+              'is-weak': sec.weak > 0,
+            }"
+            @click="selectSection(sec.sectionIndex)"
+          >
+            <span>{{ sec.title }}</span>
+            <span class="rf-section-count">
+              {{ sec.allMastered ? '✓' : `${sec.mastered}/${sec.total}` }}
+            </span>
+            <span v-if="sec.weak > 0" class="rf-section-weak-dot" :title="`${sec.weak} 段薄弱`">
+              {{ sec.weak }}!
+            </span>
+          </button>
+        </div>
+
+        <div class="rf-para-map-row">
+          <div class="rf-para-pills">
+            <button
+              v-for="absIdx in visibleChunkIndices"
+              :key="absIdx"
+              type="button"
+              class="rf-para-pill"
+              :class="[
+                `is-${getParaStatus(absIdx).status}`,
+                { 'is-active': absIdx === chunkIndex },
+              ]"
+              :title="
+                getParaStatus(absIdx).status === 'mastered'
+                  ? `第 ${absIdx + 1} 句：已掌握（点击跳转）`
+                  : getParaStatus(absIdx).status === 'weak'
+                    ? `第 ${absIdx + 1} 句：薄弱${
+                        getParaStatus(absIdx).coverage !== undefined
+                          ? `（上次覆盖率 ${Math.round(getParaStatus(absIdx).coverage! * 100)}%）`
+                          : ''
+                      }，点击强化`
+                    : `第 ${absIdx + 1} 句：未练习（点击跳转）`
+              "
+              @click="jumpToChunk(absIdx)"
+            >
+              <span v-if="weakFocusOnly && hasMultiSections" class="rf-pill-sec">
+                {{ sectionTitleForIndex(absIdx) }}·
+              </span>
+              <span>{{ absIdx + 1 }}</span>
+              <span v-if="getParaStatus(absIdx).status === 'mastered'" class="rf-pill-mark">✓</span>
+              <span v-else-if="getParaStatus(absIdx).status === 'weak'" class="rf-pill-mark">!</span>
+            </button>
+          </div>
+
+          <div class="rf-map-right">
+            <span class="rf-mastery-stat">已掌握 {{ masteredCount }}/{{ paragraphs.length }}</span>
+            <el-button
+              v-if="weakIndices.length > 0"
+              size="small"
+              :type="weakFocusOnly ? 'danger' : 'warning'"
+              :plain="!weakFocusOnly"
+              @click="toggleWeakFocus"
+            >
+              {{ weakFocusOnly ? `退出薄弱强化（剩 ${weakIndices.length}）` : `只练薄弱段 (${weakIndices.length})` }}
+            </el-button>
+          </div>
+        </div>
+      </div>
+
       <div class="rf-chunk-head">
-        <span>第 {{ chunkIndex + 1 }} / {{ paragraphs.length }} 段</span>
+        <span>
+          <template v-if="hasMultiSections">
+            <strong>{{ currentSection.title }}</strong>
+            · 第 {{ sectionOffset + 1 }} / {{ sectionLength }} 句（全文第 {{ chunkIndex + 1 }}/{{ paragraphs.length }} 句）
+          </template>
+          <template v-else>
+            第 {{ chunkIndex + 1 }} / {{ paragraphs.length }} 段
+          </template>
+        </span>
         <span class="rf-chunk-note">
           {{
             cueMode === 'structure'
-              ? '当前为结构提词练习，全篇通关后需关闭提词器再脱稿提交 FSRS'
-              : '脱稿滚雪球：允许自然换词表达，讲全核心锚点即可'
+              ? '结构提词练习中，全篇熟透后关闭提词器脱稿提交 FSRS'
+              : '脱稿练习：允许自然换词，讲全核心锚点即可'
           }}
         </span>
       </div>
@@ -442,24 +749,36 @@ function submitBlindChunkPassedToFsrs() {
             上一段
           </el-button>
           <el-button size="small" type="primary" @click="startChunkPractice('practice_current')">
-            口述本段
+            口述本句
           </el-button>
           <el-button
-            v-if="chunkIndex > 0"
+            v-if="canSnowballCurrentSection && !weakFocusOnly"
             size="small"
             type="success"
             plain
             @click="startChunkPractice('practice_cumulative')"
           >
-            滚雪球累计口述（第 1–{{ chunkIndex + 1 }} 段）
+            {{
+              hasMultiSections
+                ? `模块滚雪球（${currentSection.title} 第 1–${sectionOffset + 1} 句）`
+                : `滚雪球累计口述（第 1–${chunkIndex + 1} 段）`
+            }}
           </el-button>
           <el-button
-            v-if="chunkIndex < paragraphs.length - 1"
+            v-if="weakFocusOnly && nextWeakIndex !== null"
+            size="small"
+            text
+            @click="goNextWeakChunk"
+          >
+            下一薄弱段
+          </el-button>
+          <el-button
+            v-else-if="chunkIndex < paragraphs.length - 1"
             size="small"
             text
             @click="goNextChunk"
           >
-            跳过看下一段
+            跳过看下一句
           </el-button>
         </div>
       </template>
@@ -547,7 +866,7 @@ function submitBlindChunkPassedToFsrs() {
             :class="pr.passed ? 'is-ok' : 'is-miss'"
           >
             <div class="rf-para-result-tags">
-              <strong>第 {{ (chunkStage === 'practice_current' ? chunkIndex : 0) + pr.index + 1 }} 段：</strong>
+              <strong>第 {{ chunkRangeStart + pr.index + 1 }} 句：</strong>
               <el-tag
                 v-for="kw in pr.matchedKeywords"
                 :key="`m-${kw}`"
@@ -605,38 +924,68 @@ function submitBlindChunkPassedToFsrs() {
         </div>
         <div v-else class="rf-chunk-next-bar">
           <el-button
-            v-if="chunkStage === 'practice_current' && chunkIndex > 0"
-            type="success"
-            size="small"
-            @click="startChunkPractice('practice_cumulative')"
-          >
-            滚雪球：累计口述第 1–{{ chunkIndex + 1 }} 段
-          </el-button>
-          <el-button
-            v-if="chunkIndex < paragraphs.length - 1"
+            v-if="weakFocusOnly && nextWeakIndex !== null"
             type="primary"
             size="small"
-            @click="goNextChunk"
+            @click="goNextWeakChunk"
           >
-            进入下一段（第 {{ chunkIndex + 2 }}/{{ paragraphs.length }} 段）→
+            进入下一薄弱段（第 {{ nextWeakIndex + 1 }} 句）→
           </el-button>
-          <!-- Hard isolation: only allow direct FSRS submit when teleprompter is OFF -->
+          <template v-else>
+            <el-button
+              v-if="chunkStage === 'practice_current' && canSnowballCurrentSection"
+              type="success"
+              size="small"
+              @click="startChunkPractice('practice_cumulative')"
+            >
+              {{
+                hasMultiSections
+                  ? `模块滚雪球：串讲「${currentSection.title}」第 1–${sectionOffset + 1} 句`
+                  : `滚雪球：累计口述第 1–${chunkIndex + 1} 段`
+              }}
+            </el-button>
+            <el-button
+              v-if="hasMultiSections && isAtSectionEnd && nextSection"
+              type="primary"
+              size="small"
+              @click="selectSection(currentSectionIndex + 1)"
+            >
+              进入下一模块「{{ nextSection.title }}」→
+            </el-button>
+            <el-button
+              v-else-if="chunkIndex < paragraphs.length - 1"
+              type="primary"
+              size="small"
+              @click="goNextChunk"
+            >
+              进入下一句（第 {{ chunkIndex + 2 }}/{{ paragraphs.length }} 句）→
+            </el-button>
+            <!-- Hard isolation: only allow direct FSRS submit when teleprompter is OFF and all paragraphs covered -->
+            <el-button
+              v-if="isCoveringAllParagraphs && cueMode === 'off'"
+              type="success"
+              size="small"
+              :loading="submitting"
+              @click="submitBlindChunkPassedToFsrs"
+            >
+              全篇脱稿已过关，直接提交更新 FSRS 排期
+            </el-button>
+            <el-button
+              v-else-if="isCoveringAllParagraphs || (hasMultiSections && isAtSectionEnd && !nextSection)"
+              type="primary"
+              size="small"
+              @click="startBlindOfficialExam"
+            >
+              模块已练熟！进入整篇脱稿正式考核 →
+            </el-button>
+          </template>
           <el-button
-            v-if="isCoveringAllParagraphs && cueMode === 'off'"
+            v-if="weakFocusOnly && nextWeakIndex === null"
             type="success"
-            size="small"
-            :loading="submitting"
-            @click="submitBlindChunkPassedToFsrs"
-          >
-            全篇脱稿已过关，直接提交更新 FSRS 排期
-          </el-button>
-          <el-button
-            v-else-if="isCoveringAllParagraphs && cueMode === 'structure'"
-            type="primary"
             size="small"
             @click="startBlindOfficialExam"
           >
-            练习已熟！关闭提词器，开始脱稿正式考核 →
+            所有薄弱段已攻克！开始整篇脱稿正式考核 →
           </el-button>
         </div>
       </div>
@@ -707,6 +1056,13 @@ function submitBlindChunkPassedToFsrs() {
         </div>
 
         <div class="rf-chunk-next-bar">
+          <el-button
+            v-if="weakIndices.length > 0"
+            type="warning"
+            @click="startWeakDrillFromFull"
+          >
+            定向强化薄弱段（{{ weakIndices.length }} 句）→
+          </el-button>
           <el-button type="primary" @click="startBlindOfficialExam">
             关闭提词器，清空开始脱稿正式考核 →
           </el-button>
@@ -716,25 +1072,50 @@ function submitBlindChunkPassedToFsrs() {
 
       <!-- Active input phase -->
       <template v-else>
+        <div v-if="weakIndices.length > 0" class="rf-weak-banner">
+          <span>
+            {{
+              historyWeakCount > 0
+                ? `上次考核有 ${weakIndices.length} 句薄弱项，可先定向补强再脱稿`
+                : `当前有 ${weakIndices.length} 句薄弱项待强化`
+            }}
+          </span>
+          <el-button size="small" type="warning" plain @click="startWeakDrillFromFull">
+            只练薄弱段 ({{ weakIndices.length }}) →
+          </el-button>
+        </div>
+
         <div v-if="cueMode === 'structure'" class="rf-cue-panel">
           <div class="rf-cue-head">
-            <span>抽象结构提词（练习态：仅做本地要点自测，不更新 FSRS 排期）</span>
+            <span>抽象结构提词（练习态：已讲全锚点的行会自动淡化）</span>
             <span v-if="!hasSavedCues" class="rf-cue-tip">
-              可在编辑卡片时点「AI 提取提词与锚点」生成更细结构提示
+              可在编辑卡片时点「AI 智能拆解讲稿」自动生成模块与结构提词
             </span>
           </div>
-          <div class="rf-cue-rows">
-            <div v-for="row in fullStructureRows" :key="row.num" class="rf-cue-row">
-              <span class="rf-cue-num">{{ row.num }}.</span>
-              <el-tag
-                v-for="(cue, idx) in row.cues"
-                :key="idx"
-                size="small"
-                type="info"
-                effect="light"
-              >
-                {{ cue }}
-              </el-tag>
+          <div class="rf-cue-groups">
+            <div v-for="(grp, gIdx) in fullStructureGroups" :key="gIdx" class="rf-cue-group">
+              <div v-if="hasMultiSections" class="rf-cue-group-title">{{ grp.title }}</div>
+              <div class="rf-cue-rows">
+                <div
+                  v-for="row in grp.rows"
+                  :key="row.num"
+                  class="rf-cue-row"
+                  :class="{ 'is-done': fullCueDoneSet.has(row.absIdx) }"
+                >
+                  <span class="rf-cue-num">
+                    {{ fullCueDoneSet.has(row.absIdx) ? '✓' : `${row.num}.` }}
+                  </span>
+                  <el-tag
+                    v-for="(cue, idx) in row.cues"
+                    :key="idx"
+                    size="small"
+                    :type="fullCueDoneSet.has(row.absIdx) ? 'success' : 'info'"
+                    effect="light"
+                  >
+                    {{ cue }}
+                  </el-tag>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -903,6 +1284,172 @@ function submitBlindChunkPassedToFsrs() {
   border-radius: 8px;
 }
 
+.rf-mastery-map {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--rf-border);
+}
+
+.rf-section-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rf-section-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: #374151;
+  background: #ffffff;
+  border: 1px solid var(--rf-border);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.rf-section-tab:hover {
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+.rf-section-tab.is-done {
+  background: #f0fdf4;
+  border-color: #86efac;
+  color: #166534;
+}
+
+.rf-section-tab.is-active {
+  background: #eff6ff;
+  border-color: #3b82f6;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.rf-section-count {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.rf-section-weak-dot {
+  padding: 0 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #dc2626;
+  background: #fee2e2;
+  border-radius: 999px;
+}
+
+.rf-para-map-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rf-para-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.rf-para-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 7px;
+  font-size: 12px;
+  color: #4b5563;
+  background: #ffffff;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.rf-para-pill:hover {
+  border-color: #60a5fa;
+}
+
+.rf-para-pill.is-mastered {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  color: #047857;
+}
+
+.rf-para-pill.is-weak {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.rf-para-pill.is-active {
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35);
+  border-color: #2563eb;
+  font-weight: 600;
+}
+
+.rf-pill-sec {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.rf-pill-mark {
+  font-size: 11px;
+}
+
+.rf-map-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rf-mastery-stat {
+  font-size: 12px;
+  color: var(--rf-text-muted);
+}
+
+.rf-weak-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: #92400e;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+}
+
+.rf-cue-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.rf-cue-group-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #0c4a6e;
+  margin-bottom: 4px;
+}
+
 .rf-chunk-head {
   display: flex;
   align-items: center;
@@ -987,6 +1534,11 @@ function submitBlindChunkPassedToFsrs() {
   gap: 6px;
   flex-wrap: wrap;
   font-size: 13px;
+  transition: opacity 0.15s ease;
+}
+
+.rf-cue-row.is-done {
+  opacity: 0.42;
 }
 
 .rf-cue-num {

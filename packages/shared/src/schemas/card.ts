@@ -58,10 +58,19 @@ export const FeynmanContentSchema = z.object({
   maxFollowUps: z.number().int().min(1).max(5).default(3),
 });
 
+export const SpeechSectionSchema = z.object({
+  title: z.string().trim().min(1).max(40),
+  startIndex: z.number().int().min(0),
+  endIndex: z.number().int().min(0),
+});
+
+export type SpeechSection = z.infer<typeof SpeechSectionSchema>;
+
 export const SpeechContentSchema = z.object({
   paragraphs: z.array(z.string().min(1)).min(1),
   keywords: z.array(z.array(z.string().trim().min(1))).default([]),
   cues: z.array(z.array(z.string().trim().min(1))).default([]),
+  sections: z.array(SpeechSectionSchema).default([]),
   targetDurationSec: z.number().int().min(10).max(600).default(60),
   notes: z.string().optional(),
 });
