@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   CardModeSchema,
   SubmitReviewRequestSchema,
+  interleaveQueueByDeck,
   judgeClozeAnswer,
   judgeExactAnswer,
   judgeSpeechAnswer,
@@ -163,8 +164,11 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
       )
       .get();
 
+    const serialized = rows.map(serializeCardRow);
+    const items = !deckId && !includeAll ? interleaveQueueByDeck(serialized) : serialized;
+
     return c.json({
-      items: rows.map(serializeCardRow),
+      items,
       totalDue: Number(totalDueRow?.count ?? 0),
       nextShortTermDueAt: upcomingRow?.minDue ? Number(upcomingRow.minDue) : null,
       upcomingShortTermCount: Number(upcomingRow?.count ?? 0),

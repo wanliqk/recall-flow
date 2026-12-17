@@ -30,6 +30,7 @@ export const ReviewContextSchema = z.object({
   usedTimedPressure: z.boolean().optional(),
   peekCount: z.number().int().min(0).max(99).optional(),
   warmedUpWithChunks: z.boolean().optional(),
+  clearedWorkingMemory: z.boolean().optional(),
 });
 
 export type ReviewContext = z.infer<typeof ReviewContextSchema>;

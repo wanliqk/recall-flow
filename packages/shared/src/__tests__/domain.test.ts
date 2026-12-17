@@ -3,6 +3,7 @@ import {
   computeExactLineDiff,
   deriveCardMastery,
   formatSpeechDraftText,
+  interleaveQueueByDeck,
   judgeClozeAnswer,
   judgeExactAnswer,
   judgeSpeechAnswer,
@@ -278,5 +279,23 @@ describe('speech presentation anchor judge', () => {
     );
     expect(lapsed.tier).toBe('prompt_assisted');
     expect(lapsed.label).toBe('待巩固');
+  });
+
+  it('interleaves mixed review queue by deck while prioritizing short-term learning cards', () => {
+    const raw = [
+      { id: 'a1', deckId: 'deck-a', schedule: { state: 0, due: 100 } },
+      { id: 'a2', deckId: 'deck-a', schedule: { state: 0, due: 101 } },
+      { id: 'a3', deckId: 'deck-a', schedule: { state: 0, due: 102 } },
+      { id: 'b1', deckId: 'deck-b', schedule: { state: 0, due: 103 } },
+      { id: 'b2', deckId: 'deck-b', schedule: { state: 0, due: 104 } },
+      { id: 'c1', deckId: 'deck-c', schedule: { state: 1, due: 105 } }, // short-term learning -> prioritized first
+    ];
+
+    const interleaved = interleaveQueueByDeck(raw);
+    expect(interleaved[0]!.id).toBe('c1');
+    // No two adjacent cards come from the same deck
+    for (let i = 1; i < interleaved.length; i++) {
+      expect(interleaved[i]!.deckId).not.toBe(interleaved[i - 1]!.deckId);
+    }
   });
 });

@@ -599,6 +599,7 @@ async function submitOfficialBlindToServer(text: string) {
       hintLevelUsed: hintLevelUsed.value,
       ...(props.practiceOnly ? { practiceOnly: true } : {}),
       context: {
+        ...props.reviewContext,
         queueSource: props.reviewContext?.queueSource ?? 'mixed',
         peekCount: peekCount.value,
         warmedUpWithChunks: warmedUpWithChunks.value,

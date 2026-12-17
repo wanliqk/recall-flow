@@ -35,6 +35,51 @@ const upcomingShortTermCount = ref(0);
 const nowTick = ref(Date.now());
 let countdownTimerId: ReturnType<typeof setInterval> | null = null;
 
+// Brown-Peterson working-memory distractor during short-term countdown
+interface DistractorProblem {
+  expression: string;
+  answer: number;
+}
+const distractorProblem = ref<DistractorProblem>(createDistractorProblem());
+const distractorInput = ref('');
+const distractorFeedback = ref('');
+const distractorSolvedCount = ref(0);
+const clearedWorkingMemoryForNext = ref(false);
+
+function createDistractorProblem(): DistractorProblem {
+  const kind = Math.floor(Math.random() * 3);
+  if (kind === 0) {
+    const a = 23 + Math.floor(Math.random() * 65);
+    const b = 12 + Math.floor(Math.random() * 45);
+    return { expression: `${a} + ${b}`, answer: a + b };
+  }
+  if (kind === 1) {
+    const a = 45 + Math.floor(Math.random() * 54);
+    const b = 13 + Math.floor(Math.random() * (a - 20));
+    return { expression: `${a} - ${b}`, answer: a - b };
+  }
+  const a = 11 + Math.floor(Math.random() * 9);
+  const b = 3 + Math.floor(Math.random() * 7);
+  return { expression: `${a} × ${b}`, answer: a * b };
+}
+
+function submitDistractor() {
+  const raw = distractorInput.value.trim();
+  if (!raw) return;
+  const parsed = Number.parseInt(raw, 10);
+  if (parsed === distractorProblem.value.answer) {
+    distractorSolvedCount.value += 1;
+    clearedWorkingMemoryForNext.value = true;
+    distractorFeedback.value = `✓ 正确（已清缓存 ${distractorSolvedCount.value} 题）`;
+  } else {
+    distractorSolvedCount.value += 1;
+    clearedWorkingMemoryForNext.value = true;
+    distractorFeedback.value = `答案是 ${distractorProblem.value.answer}，换一题继续清缓存`;
+  }
+  distractorInput.value = '';
+  distractorProblem.value = createDistractorProblem();
+}
+
 const currentCard = computed(() => queue.value[currentIndex.value] ?? null);
 const currentDeckName = computed(
   () => currentCard.value?.deckName ?? queue.value[0]?.deckName ?? '当前卡组',
@@ -42,6 +87,7 @@ const currentDeckName = computed(
 const effectivePracticeOnly = computed(() => isSingleCardMode.value && !updateFsrs.value);
 const currentReviewContext = computed<ReviewContext>(() => ({
   queueSource: isSingleCardMode.value ? 'single' : deckId.value ? 'deck' : 'mixed',
+  ...(clearedWorkingMemoryForNext.value ? { clearedWorkingMemory: true } : {}),
 }));
 const totalCount = computed(() => queue.value.length);
 const progressPercent = computed(() => {
@@ -78,6 +124,10 @@ function stopCountdownTimer() {
 function syncCountdownTimer() {
   stopCountdownTimer();
   if (!currentCard.value && nextShortTermDueAt.value !== null) {
+    distractorProblem.value = createDistractorProblem();
+    distractorInput.value = '';
+    distractorFeedback.value = '';
+    distractorSolvedCount.value = 0;
     nowTick.value = Date.now();
     countdownTimerId = setInterval(() => {
       nowTick.value = Date.now();
@@ -134,6 +184,7 @@ async function loadQueue(
 function handleCardCompleted(res: SubmitReviewResponse) {
   completedCount.value += 1;
   lastSubmitRecorded.value = res.recorded;
+  clearedWorkingMemoryForNext.value = false;
   const intervalSec = Math.max(1, Math.round((res.schedule.due - res.schedule.updatedAt) / 1000));
   const isShortTerm = res.schedule.state === 1 || res.schedule.state === 3;
 
@@ -320,19 +371,46 @@ onBeforeUnmount(stopCountdownTimer);
         "
       >
         <template #extra>
-          <el-button
-            type="primary"
-            @click="loadQueue(false, { preserveCompleted: true, learnAheadSec: 1800 })"
-          >
-            不等了，立即复习
-          </el-button>
-          <el-button
-            v-if="isSingleCardMode"
-            @click="router.push(deckId ? `/decks/${deckId}` : '/decks')"
-          >
-            返回卡组
-          </el-button>
-          <el-button v-else @click="router.push('/decks')">前往卡组管理</el-button>
+          <div class="rf-distractor-box">
+            <div class="rf-distractor-head">
+              <span>抗干扰清缓存（防止默念硬撑，到点自动切回原卡）</span>
+              <el-tag v-if="distractorSolvedCount > 0" size="small" type="success" effect="light">
+                已清缓存 {{ distractorSolvedCount }} 题
+              </el-tag>
+            </div>
+            <div class="rf-distractor-body">
+              <span class="rf-distractor-expr">{{ distractorProblem.expression }} =</span>
+              <el-input
+                v-model="distractorInput"
+                size="small"
+                placeholder="心算结果"
+                style="width: 110px"
+                @keyup.enter="submitDistractor"
+              />
+              <el-button size="small" type="primary" plain @click="submitDistractor">
+                确认
+              </el-button>
+            </div>
+            <div v-if="distractorFeedback" class="rf-distractor-feedback">
+              {{ distractorFeedback }}
+            </div>
+          </div>
+
+          <div class="rf-countdown-actions">
+            <el-button
+              type="primary"
+              @click="loadQueue(false, { preserveCompleted: true, learnAheadSec: 1800 })"
+            >
+              不等了，立即复习
+            </el-button>
+            <el-button
+              v-if="isSingleCardMode"
+              @click="router.push(deckId ? `/decks/${deckId}` : '/decks')"
+            >
+              返回卡组
+            </el-button>
+            <el-button v-else @click="router.push('/decks')">前往卡组管理</el-button>
+          </div>
         </template>
       </el-result>
 
@@ -442,5 +520,54 @@ onBeforeUnmount(stopCountdownTimer);
 .rf-progress-text {
   font-size: 13px;
   color: var(--rf-text-muted);
+}
+
+.rf-distractor-box {
+  max-width: 420px;
+  margin: 0 auto 16px;
+  padding: 12px 14px;
+  background: #f9fafb;
+  border: 1px solid var(--rf-border);
+  border-radius: 8px;
+  text-align: left;
+}
+
+.rf-distractor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--rf-text-muted);
+  margin-bottom: 10px;
+}
+
+.rf-distractor-body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.rf-distractor-expr {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--rf-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.rf-distractor-feedback {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #15803d;
+  text-align: center;
+}
+
+.rf-countdown-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 </style>

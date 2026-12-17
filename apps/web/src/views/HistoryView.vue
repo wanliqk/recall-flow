@@ -46,6 +46,7 @@ function formatRecallConditions(row: ReviewLogSummary): string {
   parts.push(row.hintLevelUsed > 0 ? `${row.hintLevelUsed}级提示` : '零提示');
 
   if (row.context?.usedTimedPressure) parts.push('限时');
+  if (row.context?.clearedWorkingMemory) parts.push('清缓存');
   if (row.context?.warmedUpWithChunks) parts.push('分段热身');
   if ((row.context?.peekCount ?? 0) > 0) parts.push(`偷看${row.context!.peekCount}次`);
 

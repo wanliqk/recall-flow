@@ -35,7 +35,48 @@ export function normalizeReviewContext(context?: ReviewContext | null): ReviewCo
     ...(context?.warmedUpWithChunks !== undefined
       ? { warmedUpWithChunks: context.warmedUpWithChunks }
       : {}),
+    ...(context?.clearedWorkingMemory !== undefined
+      ? { clearedWorkingMemory: context.clearedWorkingMemory }
+      : {}),
   };
+}
+
+/**
+ * Reorders a mixed review queue to avoid consecutive cards from the same deck
+ * while keeping short-term Learning/Relearning cards (state 1 or 3) prioritized first
+ * and preserving due-time order within each priority tier.
+ */
+export function interleaveQueueByDeck<
+  T extends { deckId: string; schedule: { state: number; due: number } },
+>(items: T[]): T[] {
+  if (items.length <= 2) return [...items];
+
+  const interleaveTier = (tier: T[], initialLastDeckId: string | null): T[] => {
+    const remaining = [...tier];
+    const result: T[] = [];
+    let lastDeckId = initialLastDeckId;
+
+    while (remaining.length > 0) {
+      let pickIdx = remaining.findIndex((item) => item.deckId !== lastDeckId);
+      if (pickIdx === -1) {
+        pickIdx = 0;
+      }
+      const [picked] = remaining.splice(pickIdx, 1);
+      result.push(picked!);
+      lastDeckId = picked!.deckId;
+    }
+    return result;
+  };
+
+  const shortTerm = items.filter((i) => i.schedule.state === 1 || i.schedule.state === 3);
+  const regular = items.filter((i) => i.schedule.state !== 1 && i.schedule.state !== 3);
+
+  const orderedShortTerm = interleaveTier(shortTerm, null);
+  const lastDeckAfterShort =
+    orderedShortTerm.length > 0 ? orderedShortTerm[orderedShortTerm.length - 1]!.deckId : null;
+  const orderedRegular = interleaveTier(regular, lastDeckAfterShort);
+
+  return [...orderedShortTerm, ...orderedRegular];
 }
 
 /**

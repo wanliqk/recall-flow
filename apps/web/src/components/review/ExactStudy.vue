@@ -286,6 +286,7 @@ async function submitTextToServer(textToSubmit: string) {
       hintLevelUsed: effectiveHintLevel.value,
       ...(props.practiceOnly ? { practiceOnly: true } : {}),
       context: {
+        ...props.reviewContext,
         queueSource: props.reviewContext?.queueSource ?? 'mixed',
         usedTimedPressure: studyMode.value === 'timed',
         peekCount: peekCount.value,
