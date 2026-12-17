@@ -114,6 +114,25 @@ export const StructureSpeechResponseSchema = z.object({
 
 export type StructureSpeechResponse = z.infer<typeof StructureSpeechResponseSchema>;
 
+// 2d. AI one-click cloze blank generation (verbatim-safe)
+export const GenerateClozeRequestSchema = z.object({
+  rawText: z
+    .string()
+    .trim()
+    .min(5, '原文内容至少需要 5 个字')
+    .max(4000, '单条挖空原文不超过 4000 字'),
+  prompt: z.string().max(4000).optional(),
+});
+
+export type GenerateClozeRequest = z.infer<typeof GenerateClozeRequestSchema>;
+
+export const GenerateClozeResponseSchema = z.object({
+  template: z.string(),
+  blanks: z.array(z.string()),
+});
+
+export type GenerateClozeResponse = z.infer<typeof GenerateClozeResponseSchema>;
+
 // 3. Semantic QA 4-state judge
 export const SemanticVerdictSchema = z.enum([
   'correct',

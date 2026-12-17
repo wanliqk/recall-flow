@@ -558,6 +558,11 @@ describe('M3 AI gateway, 3-level hints, semantic QA, Feynman, and note-to-cards 
             ],
           });
         }
+        if (sys.includes('挖空填空')) {
+          return JSON.stringify({
+            blanks: ['SYN', '不存在的幻觉词', 'SYN-ACK', 'ACK', 'ESTABLISHED'],
+          });
+        }
         return '{}';
       },
       async *stream() {
@@ -631,5 +636,20 @@ describe('M3 AI gateway, 3-level hints, semantic QA, Feynman, and note-to-cards 
     expect(weakBody.paragraphs[1].passed).toBe(true);
     expect(weakBody.paragraphs[2].passed).toBe(false);
     expect(weakBody.paragraphs[2].missedKeywords).toContain('六十家门店');
+
+    // 4. One-click AI cloze generation wraps verbatim substrings safely without mutating text
+    const clozeRaw =
+      '客户端发送 {{SYN}} 报文，服务端回复 SYN-ACK，客户端回复 ACK 后进入 ESTABLISHED 状态。';
+    const clozeRes = await app.request('/api/ai/generate-cloze', {
+      method: 'POST',
+      headers: headers(true),
+      body: JSON.stringify({ rawText: clozeRaw }),
+    });
+    expect(clozeRes.status).toBe(200);
+    const clozeBody = await clozeRes.json();
+    expect(clozeBody.blanks).toEqual(['SYN', 'SYN-ACK', 'ACK', 'ESTABLISHED']);
+    expect(clozeBody.template).toBe(
+      '客户端发送 {{SYN}} 报文，服务端回复 {{SYN-ACK}}，客户端回复 {{ACK}} 后进入 {{ESTABLISHED}} 状态。',
+    );
   });
 });

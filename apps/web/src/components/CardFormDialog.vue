@@ -15,7 +15,7 @@ import {
 } from '@recall-flow/shared';
 import { ElMessage } from 'element-plus';
 import { computed, reactive, ref, watch } from 'vue';
-import { extractExactKeywords, structureSpeechScript } from '@/api/ai';
+import { extractExactKeywords, generateClozeTemplate, structureSpeechScript } from '@/api/ai';
 import { ApiClientError } from '@/api/client';
 import { createCard, updateCard } from '@/api/decks';
 
@@ -38,8 +38,10 @@ const visible = computed({
 const saving = ref(false);
 const extractingKeywords = ref(false);
 const structuringSpeech = ref(false);
+const generatingCloze = ref(false);
 const errorMessage = ref('');
 const clauseTargetChars = ref(30);
+const clozeTextBeforeAi = ref<string | null>(null);
 const snapshotBeforeTransform = ref<{
   items: string;
   keywords: string;
@@ -240,12 +242,46 @@ function onUndoSplit() {
   snapshotBeforeTransform.value = null;
 }
 
+async function onAiGenerateCloze() {
+  const plain = form.clozeTemplate.replace(/\{\{([^{}]+)\}\}/g, '$1').trim();
+  if (plain.length < 5) {
+    ElMessage.warning('请先填写需要挖空的原文内容（至少 5 个字）');
+    return;
+  }
+
+  generatingCloze.value = true;
+  errorMessage.value = '';
+  try {
+    const res = await generateClozeTemplate({
+      rawText: form.clozeTemplate,
+      prompt: form.prompt.trim() || undefined,
+    });
+    clozeTextBeforeAi.value = form.clozeTemplate;
+    form.clozeTemplate = res.template;
+    ElMessage.success(`AI 已自动生成 ${res.blanks.length} 个核心空位，可直接微调或撤销`);
+  } catch (err) {
+    errorMessage.value =
+      err instanceof ApiClientError
+        ? err.message
+        : 'AI 一键挖空失败，你也可以直接使用 {{词条}} 手动标记';
+  } finally {
+    generatingCloze.value = false;
+  }
+}
+
+function onUndoCloze() {
+  if (clozeTextBeforeAi.value === null) return;
+  form.clozeTemplate = clozeTextBeforeAi.value;
+  clozeTextBeforeAi.value = null;
+}
+
 watch(
   () => [props.modelValue, props.editingCard] as const,
   ([open, card]) => {
     if (!open) return;
     errorMessage.value = '';
     snapshotBeforeTransform.value = null;
+    clozeTextBeforeAi.value = null;
     if (card) {
       form.mode = card.mode;
       form.title = card.title;
@@ -607,12 +643,36 @@ async function onSubmit() {
       </template>
 
       <template v-else-if="form.mode === 'cloze'">
-        <el-form-item label="挖空模板（使用 {{词条}} 标记空位）">
+        <el-form-item>
+          <template #label>
+            <div class="rf-exact-label-row">
+              <span>挖空模板（使用 &#123;&#123;词条&#125;&#125; 标记空位）</span>
+              <div class="rf-split-tools">
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="generatingCloze"
+                  :disabled="!form.clozeTemplate.trim()"
+                  @click="onAiGenerateCloze"
+                >
+                  AI 一键挖空
+                </el-button>
+                <el-button
+                  v-if="clozeTextBeforeAi !== null"
+                  size="small"
+                  text
+                  @click="onUndoCloze"
+                >
+                  撤销挖空
+                </el-button>
+              </div>
+            </div>
+          </template>
           <el-input
             v-model="form.clozeTemplate"
             type="textarea"
             :rows="4"
-            placeholder="例如：三次握手依次发送 {{SYN}}、{{SYN-ACK}}、{{ACK}}。"
+            placeholder="可直接粘贴普通原文后点右上角「AI 一键挖空」，或手动输入 {{词条}} 标记空位"
           />
         </el-form-item>
         <div v-if="clozePreview.blanks.length > 0" class="rf-cloze-preview">

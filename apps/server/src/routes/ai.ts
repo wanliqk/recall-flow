@@ -1,6 +1,7 @@
 import {
   ExtractKeywordsRequestSchema,
   FeynmanTurnRequestSchema,
+  GenerateClozeRequestSchema,
   HintRequestSchema,
   NoteToCardsRequestSchema,
   StructureSpeechRequestSchema,
@@ -79,6 +80,18 @@ export function createAiRoutes(db: AppDatabase, aiGateway: AiGateway) {
 
     try {
       const result = await aiGateway.structureSpeech(parsed.rawText, parsed.prompt);
+      return c.json(result);
+    } catch (err) {
+      mapAiErrorToHttp(err);
+    }
+  });
+
+  router.post('/generate-cloze', async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const parsed = GenerateClozeRequestSchema.parse(body);
+
+    try {
+      const result = await aiGateway.generateCloze(parsed.rawText, parsed.prompt);
       return c.json(result);
     } catch (err) {
       mapAiErrorToHttp(err);

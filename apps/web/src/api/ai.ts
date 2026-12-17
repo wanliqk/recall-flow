@@ -7,6 +7,8 @@ import type {
   ExtractKeywordsResponse,
   FeynmanTurnRequest,
   FeynmanTurnResponse,
+  GenerateClozeRequest,
+  GenerateClozeResponse,
   HintRequest,
   HintResponse,
   NoteToCardsRequest,
@@ -35,6 +37,13 @@ export function extractExactKeywords(payload: ExtractKeywordsRequest) {
 
 export function structureSpeechScript(payload: StructureSpeechRequest) {
   return apiRequest<StructureSpeechResponse>('/api/ai/structure-speech', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function generateClozeTemplate(payload: GenerateClozeRequest) {
+  return apiRequest<GenerateClozeResponse>('/api/ai/generate-cloze', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

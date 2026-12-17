@@ -12,6 +12,7 @@ import {
   type FeynmanContent,
   type FeynmanTurn,
   type FeynmanTurnResponse,
+  type GenerateClozeResponse,
   type HintLevel,
   type HintResponse,
   type SemanticJudgeResult,
@@ -53,6 +54,10 @@ const DraftsEnvelopeSchema = z.object({
 const KeywordsEnvelopeSchema = z.object({
   keywords: z.array(z.array(z.string())),
   cues: z.array(z.array(z.string())).optional(),
+});
+
+const ClozeBlanksEnvelopeSchema = z.object({
+  blanks: z.array(z.string()).min(1),
 });
 
 const StructuredSpeechEnvelopeSchema = z.object({
@@ -343,6 +348,104 @@ export class AiGateway {
     }
 
     return { paragraphs, keywords, cues, sections };
+  }
+
+  async generateCloze(rawText: string, prompt?: string): Promise<GenerateClozeResponse> {
+    const plainText = rawText.replace(/\{\{([^{}]+)\}\}/g, '$1').trim();
+    const scenarioCfg = this.config.hint.configured ? this.config.hint : this.config.note_to_cards;
+
+    const raw = await this.transport.complete(scenarioCfg, {
+      temperature: 0.1,
+      jsonMode: true,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            '你是间隔重复记忆卡片设计专家。给定一段需要做成「挖空填空」的原文，请挑出最值得主动回忆的核心术语、概念、关键词或数字作为空位。',
+            '规则：',
+            '1) 每个空位必须是原文中真实出现的「原样连续子串」，禁止改写、缩写或添加原文没有的字；',
+            '2) 每个空位长度控制在 1-12 个字（核心词/术语/数字），不要挖掉整句，也不要挖掉「的、了、和、以及」等虚词；',
+            '3) 按原文从前到后的顺序输出，密度适中：短句（≤40字）2-4 空，中等（41-120字）4-7 空，较长（>120字）6-10 空；',
+            '4) 严格返回 JSON：{"blanks": ["词1", "词2", ...]}。',
+          ].join('\n'),
+        },
+        {
+          role: 'user',
+          content: JSON.stringify({
+            prompt: prompt ?? '',
+            text: plainText,
+          }),
+        },
+      ],
+    });
+
+    const parsed = ClozeBlanksEnvelopeSchema.parse(extractJsonFromText(raw));
+
+    // Deterministically wrap non-overlapping verbatim spans on plainText (guarantees zero text mutation)
+    const occupied = new Array<boolean>(plainText.length).fill(false);
+    const spans: Array<{ start: number; end: number }> = [];
+    let cursor = 0;
+
+    const findFreeSpan = (needle: string, fromIdx: number): { start: number; end: number } | null => {
+      let searchFrom = fromIdx;
+      while (searchFrom <= plainText.length - needle.length) {
+        const idx = plainText.indexOf(needle, searchFrom);
+        if (idx === -1) return null;
+        let overlaps = false;
+        for (let i = idx; i < idx + needle.length; i++) {
+          if (occupied[i]) {
+            overlaps = true;
+            break;
+          }
+        }
+        if (!overlaps) {
+          return { start: idx, end: idx + needle.length };
+        }
+        searchFrom = idx + 1;
+      }
+      return null;
+    };
+
+    for (const rawBlank of parsed.blanks.slice(0, 12)) {
+      const needle = rawBlank.replace(/\{\{|\}\}/g, '').trim();
+      if (!needle || needle.length > 24 || needle.length >= plainText.length) continue;
+
+      // Prefer monotonic left-to-right match, fallback to any earlier unclaimed occurrence
+      const span = findFreeSpan(needle, cursor) ?? findFreeSpan(needle, 0);
+      if (!span) continue;
+
+      for (let i = span.start; i < span.end; i++) {
+        occupied[i] = true;
+      }
+      spans.push(span);
+      if (span.end > cursor) {
+        cursor = span.end;
+      }
+    }
+
+    if (spans.length === 0) {
+      throw new AiTransportError('AI_UNAVAILABLE', 'AI 未能识别出有效空位，请重试或手动添加 {{词条}}');
+    }
+
+    spans.sort((a, b) => a.start - b.start);
+    let template = '';
+    let pos = 0;
+    for (const span of spans) {
+      template += plainText.slice(pos, span.start);
+      template += `{{${plainText.slice(span.start, span.end)}}}`;
+      pos = span.end;
+    }
+    template += plainText.slice(pos);
+
+    const verified = parseClozeTemplate(template);
+    if (verified.blanks.length === 0) {
+      throw new AiTransportError('AI_UNAVAILABLE', '生成挖空模板失败，请重试');
+    }
+
+    return {
+      template,
+      blanks: verified.blanks,
+    };
   }
 
   async judgeSemanticAnswer(
