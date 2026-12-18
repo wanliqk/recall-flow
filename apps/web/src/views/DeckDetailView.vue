@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { CardDto, CardMode, DeckSummary, MasteryTier } from '@recall-flow/shared';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ApiClientError } from '@/api/client';
 import { deleteCard, getDeck, listCards, MODE_LABELS } from '@/api/decks';
@@ -20,6 +20,10 @@ const searchQuery = ref('');
 
 const dialogVisible = ref(false);
 const editingCard = ref<CardDto | null>(null);
+const nowTick = ref(Date.now());
+let tickTimerId: ReturnType<typeof setInterval> | null = null;
+
+const hasDueCards = computed(() => (deck.value?.dueCount ?? 0) > 0);
 
 async function loadData() {
   loading.value = true;
@@ -72,7 +76,7 @@ async function onDelete(card: CardDto) {
 }
 
 function formatDue(ts: number): string {
-  const diffSec = Math.ceil((ts - Date.now()) / 1000);
+  const diffSec = Math.ceil((ts - nowTick.value) / 1000);
   if (diffSec <= 0) return '已到期';
   if (diffSec < 60) return `${diffSec} 秒后`;
   if (diffSec < 3600) return `${Math.max(1, Math.round(diffSec / 60))} 分钟后`;
@@ -80,10 +84,22 @@ function formatDue(ts: number): string {
   return `${Math.round(diffSec / 86400)} 天后`;
 }
 
-function scheduleStateLabel(state: number): string | null {
-  if (state === 1) return '短时巩固中';
-  if (state === 3) return '重学中';
-  return null;
+function getScheduleBadge(card: CardDto): {
+  label: string;
+  type: 'danger' | 'warning' | 'info';
+} {
+  const dueNow = card.schedule.due <= nowTick.value;
+  const dueText = formatDue(card.schedule.due);
+  if (card.schedule.state === 3) {
+    return { label: `重学中 · ${dueText}`, type: 'danger' };
+  }
+  if (card.schedule.state === 1) {
+    return { label: `短时巩固 · ${dueText}`, type: 'warning' };
+  }
+  return {
+    label: dueNow ? '已到期' : `${dueText}复习`,
+    type: dueNow ? 'danger' : 'info',
+  };
 }
 
 function masteryTagType(tier: MasteryTier): 'info' | 'warning' | 'primary' | 'success' {
@@ -93,7 +109,19 @@ function masteryTagType(tier: MasteryTier): 'info' | 'warning' | 'primary' | 'su
   return 'info';
 }
 
-onMounted(loadData);
+onMounted(() => {
+  void loadData();
+  tickTimerId = setInterval(() => {
+    nowTick.value = Date.now();
+  }, 5000);
+});
+
+onBeforeUnmount(() => {
+  if (tickTimerId !== null) {
+    clearInterval(tickTimerId);
+    tickTimerId = null;
+  }
+});
 </script>
 
 <template>
@@ -106,11 +134,21 @@ onMounted(loadData);
     <div class="rf-detail-head">
       <div>
         <h1>{{ deck?.name ?? '卡组详情' }}</h1>
-        <p v-if="deck">{{ deck.description || '暂无描述' }} · 共 {{ deck.cardCount }} 条，到期 {{ deck.dueCount }} 条</p>
+        <p v-if="deck">
+          <template v-if="deck.description">{{ deck.description }} · </template>
+          共 {{ deck.cardCount }} 条，到期 {{ deck.dueCount }} 条
+        </p>
       </div>
       <div class="rf-detail-actions">
-        <el-button @click="router.push(`/decks/${deckId}/review`)">开始专项复习</el-button>
-        <el-button type="primary" @click="openCreate">新建条目</el-button>
+        <el-button
+          :type="hasDueCards ? 'primary' : 'default'"
+          @click="router.push(`/decks/${deckId}/review`)"
+        >
+          {{ hasDueCards ? `开始专项复习 (${deck!.dueCount})` : '开始专项复习' }}
+        </el-button>
+        <el-button :type="hasDueCards ? 'default' : 'primary'" @click="openCreate">
+          新建条目
+        </el-button>
       </div>
     </div>
 
@@ -149,45 +187,44 @@ onMounted(loadData);
 
     <div v-else class="rf-card-list">
       <el-card v-for="card in cards" :key="card.id" shadow="never" class="rf-card-row">
-        <div class="rf-card-row-top">
-          <div class="rf-card-meta">
-            <el-tag size="small" effect="light">{{ MODE_LABELS[card.mode] }}</el-tag>
-            <el-tag
-              size="small"
-              :type="card.schedule.due <= Date.now() ? 'danger' : 'info'"
-              effect="plain"
-            >
-              {{ formatDue(card.schedule.due) }}
-            </el-tag>
-            <el-tag
-              v-if="scheduleStateLabel(card.schedule.state)"
-              size="small"
-              :type="card.schedule.state === 3 ? 'warning' : 'success'"
-              effect="plain"
-            >
-              {{ scheduleStateLabel(card.schedule.state) }}
-            </el-tag>
-            <el-tooltip
-              v-if="card.mastery"
-              :content="card.mastery.evidenceSummary"
-              placement="top"
-            >
+        <div class="rf-card-layout">
+          <div class="rf-card-main">
+            <div class="rf-card-title">{{ card.title || card.prompt }}</div>
+            <div v-if="card.title" class="rf-card-prompt">{{ card.prompt }}</div>
+            <div class="rf-card-meta">
+              <el-tag size="small" type="info" effect="plain">
+                {{ MODE_LABELS[card.mode] }}
+              </el-tag>
               <el-tag
                 size="small"
-                :type="masteryTagType(card.mastery.tier)"
-                effect="light"
-                style="cursor: default"
+                :type="getScheduleBadge(card).type"
+                effect="plain"
               >
-                {{ card.mastery.label }}
+                {{ getScheduleBadge(card).label }}
               </el-tag>
-            </el-tooltip>
-            <span class="rf-card-reps">已复习 {{ card.schedule.reps }} 次</span>
+              <el-tooltip
+                v-if="card.mastery"
+                :content="card.mastery.evidenceSummary"
+                placement="top"
+              >
+                <el-tag
+                  size="small"
+                  :type="masteryTagType(card.mastery.tier)"
+                  effect="light"
+                  style="cursor: default"
+                >
+                  {{ card.mastery.label }}
+                </el-tag>
+              </el-tooltip>
+              <span class="rf-card-reps">已复习 {{ card.schedule.reps }} 次</span>
+            </div>
           </div>
-          <div>
+
+          <div class="rf-card-actions">
             <el-button
               size="small"
-              text
-              type="primary"
+              :type="card.schedule.due <= nowTick ? 'primary' : 'default'"
+              plain
               @click="router.push({ path: `/decks/${deckId}/review`, query: { cardId: card.id } })"
             >
               复习
@@ -196,8 +233,6 @@ onMounted(loadData);
             <el-button size="small" text type="danger" @click="onDelete(card)">删除</el-button>
           </div>
         </div>
-        <div v-if="card.title" class="rf-card-title">{{ card.title }}</div>
-        <div class="rf-card-prompt">{{ card.prompt }}</div>
       </el-card>
     </div>
 
@@ -237,7 +272,12 @@ onMounted(loadData);
 
 .rf-detail-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
+}
+
+.rf-detail-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .rf-filters {
@@ -253,12 +293,33 @@ onMounted(loadData);
   gap: 12px;
 }
 
-.rf-card-row-top {
+.rf-card-layout {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: 16px;
+}
+
+.rf-card-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.rf-card-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #111827;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.rf-card-prompt {
+  margin-top: 4px;
+  font-size: 13px;
+  color: #4b5563;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .rf-card-meta {
@@ -266,21 +327,23 @@ onMounted(loadData);
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  margin-top: 10px;
 }
 
 .rf-card-reps {
   font-size: 12px;
   color: var(--rf-text-muted);
+  margin-left: 2px;
 }
 
-.rf-card-title {
-  font-weight: 600;
-  margin-bottom: 4px;
+.rf-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
-.rf-card-prompt {
-  font-size: 14px;
-  color: #374151;
-  white-space: pre-wrap;
+.rf-card-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 </style>
