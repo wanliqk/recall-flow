@@ -110,12 +110,18 @@ function resetStopwatch() {
   fullInputStartedAt.value = null;
 }
 
+function restartFullSpeech() {
+  resetStopwatch();
+  userSpeech.value = '';
+  submitError.value = '';
+}
+
 function ensureFullTimerStarted() {
   if (result.value || subMode.value !== 'full') return;
   if (fullInputStartedAt.value === null) {
     fullInputStartedAt.value = Date.now();
   }
-  if (!timerActive.value && elapsedSec.value === 0) {
+  if (!timerActive.value) {
     toggleStopwatch();
   }
 }
@@ -609,7 +615,7 @@ function resetState() {
 watch(() => props.card.id, resetState, { immediate: true });
 
 watch(userSpeech, (next, prev) => {
-  if (!prev?.trim() && next.trim()) {
+  if (next.trim() && next !== prev) {
     ensureFullTimerStarted();
   }
 });
@@ -979,12 +985,13 @@ useStudyShortcuts({
           {{ timerActive ? '暂停' : '计时' }}
         </el-button>
         <el-button
-          v-if="elapsedSec > 0 && !result"
+          v-if="(elapsedSec > 0 || userSpeech.trim().length > 0) && !result && subMode === 'full'"
           size="small"
           text
-          @click="resetStopwatch"
+          title="清空口述内容并重新计时"
+          @click="restartFullSpeech"
         >
-          重置
+          清空重来
         </el-button>
       </div>
     </div>
@@ -1439,7 +1446,7 @@ useStudyShortcuts({
               :loading="submitting"
               @click="submitBlindChunkPassedToFsrs"
             >
-              全篇脱稿已过关，直接提交更新 FSRS 排期
+              {{ practiceOnly ? '全篇脱稿已过关，提交完成练习' : '全篇脱稿已过关，直接提交更新 FSRS 排期' }}
             </el-button>
             <el-button
               v-else-if="isCoveringAllParagraphs || (hasMultiSections && isAtSectionEnd && !nextSection)"
@@ -1584,7 +1591,7 @@ useStudyShortcuts({
 
       <!-- Active input phase -->
       <template v-else>
-        <div v-if="weakIndices.length > 0" class="rf-weak-banner">
+        <div v-if="weakIndices.length > 0 && !userSpeech.trim()" class="rf-weak-banner">
           <span>
             {{
               historyWeakCount > 0
@@ -1659,7 +1666,7 @@ useStudyShortcuts({
             :loading="submitting"
             @click="submitOfficialBlindToServer(userSpeech)"
           >
-            提交脱稿正式考核
+            {{ practiceOnly ? '提交脱稿自测（不更新 FSRS）' : '提交脱稿正式考核' }}
           </el-button>
         </div>
 
@@ -1830,6 +1837,10 @@ useStudyShortcuts({
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.rf-pace-box :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .rf-cue-label {

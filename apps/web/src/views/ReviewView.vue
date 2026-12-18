@@ -287,13 +287,19 @@ onBeforeUnmount(stopCountdownTimer);
           刷新队列
         </el-button>
         <el-button
-          v-if="isSingleCardMode"
+          v-if="isSingleCardMode && !deckId"
           size="small"
-          @click="router.push(deckId ? `/decks/${deckId}` : '/decks')"
+          @click="router.push('/decks')"
         >
           返回卡组
         </el-button>
-        <el-button v-else size="small" type="primary" plain @click="router.push('/decks')">
+        <el-button
+          v-else-if="!isSingleCardMode"
+          size="small"
+          type="primary"
+          plain
+          @click="router.push('/decks')"
+        >
           管理卡组
         </el-button>
       </div>
@@ -318,10 +324,17 @@ onBeforeUnmount(stopCountdownTimer);
           </el-tag>
           <span v-if="currentCard.title" class="rf-card-title">{{ currentCard.title }}</span>
         </div>
-        <span class="rf-progress-text">{{ currentIndex + 1 }} / {{ totalCount }}</span>
+        <span v-if="!isSingleCardMode" class="rf-progress-text">
+          {{ currentIndex + 1 }} / {{ totalCount }}
+        </span>
       </div>
 
-      <el-progress :percentage="progressPercent" :show-text="false" style="margin-bottom: 18px" />
+      <el-progress
+        v-if="!isSingleCardMode"
+        :percentage="progressPercent"
+        :show-text="false"
+        style="margin-bottom: 18px"
+      />
 
       <ExactStudy
         v-if="currentCard.mode === 'exact'"
