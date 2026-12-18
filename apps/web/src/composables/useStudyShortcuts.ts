@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted } from 'vue';
 
 export interface StudyShortcutHandlers {
   /** Triggered by Ctrl+Enter / Cmd+Enter anywhere (including inside textarea/input) */
@@ -20,6 +20,35 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+function isTouchPrimaryDevice(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(pointer: coarse)').matches;
+}
+
+/**
+ * Clears lingering focus on secondary buttons when transitioning to preview/result/rating stages,
+ * so Space / Enter / 1-4 / R always trigger the primary shortcut reliably.
+ */
+export function blurActiveElement() {
+  if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+    document.activeElement.blur();
+  }
+}
+
+/**
+ * Auto-focuses the primary editable input/textarea on desktop when entering an active input stage.
+ * Skipped on touch-primary devices so soft keyboards do not unexpectedly cover the prompt.
+ */
+export function focusFirstStudyInput(container: HTMLElement | null) {
+  if (!container || isTouchPrimaryDevice()) return;
+  void nextTick(() => {
+    const el = container.querySelector<HTMLElement>(
+      'textarea:not([disabled]), input[type="text"]:not([disabled]), input:not([type]):not([disabled])',
+    );
+    el?.focus();
+  });
 }
 
 function hasOpenModal(): boolean {

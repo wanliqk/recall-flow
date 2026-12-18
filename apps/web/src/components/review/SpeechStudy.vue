@@ -17,7 +17,11 @@ import { ApiClientError } from '@/api/client';
 import { fetchSpeechWeakness, RATING_LABELS, submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
-import { useStudyShortcuts } from '@/composables/useStudyShortcuts';
+import {
+  blurActiveElement,
+  focusFirstStudyInput,
+  useStudyShortcuts,
+} from '@/composables/useStudyShortcuts';
 
 const props = defineProps<{
   card: CardDto;
@@ -51,6 +55,7 @@ interface ModuleCompletionEntry {
   delayedVerified: boolean;
 }
 
+const studyRoot = ref<HTMLElement | null>(null);
 const subMode = ref<SubMode>('full');
 const cueMode = ref<CueMode>('off');
 const chunkIndex = ref(0);
@@ -778,6 +783,22 @@ function submitBlindChunkPassedToFsrs() {
   void submitOfficialBlindToServer(chunkSpeechText.value);
 }
 
+watch(
+  [() => props.card.id, subMode, chunkStage, chunkJudgeResult, fullPracticeResult, result],
+  () => {
+    const inActiveInput =
+      !result.value &&
+      ((subMode.value === 'chunked' && chunkStage.value !== 'preview' && !chunkJudgeResult.value) ||
+        (subMode.value === 'full' && !fullPracticeResult.value));
+    if (inActiveInput) {
+      focusFirstStudyInput(studyRoot.value);
+    } else {
+      blurActiveElement();
+    }
+  },
+  { immediate: true, flush: 'post' },
+);
+
 useStudyShortcuts({
   onPrimarySubmit() {
     if (result.value) {
@@ -868,7 +889,7 @@ useStudyShortcuts({
 </script>
 
 <template>
-  <div class="rf-study-box">
+  <div ref="studyRoot" class="rf-study-box">
     <div class="rf-prompt">{{ card.prompt }}</div>
 
     <div class="rf-toolbar-row">

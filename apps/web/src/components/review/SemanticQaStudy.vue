@@ -11,7 +11,11 @@ import { ApiClientError } from '@/api/client';
 import { RATING_LABELS, submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
-import { useStudyShortcuts } from '@/composables/useStudyShortcuts';
+import {
+  blurActiveElement,
+  focusFirstStudyInput,
+  useStudyShortcuts,
+} from '@/composables/useStudyShortcuts';
 
 const props = defineProps<{
   card: CardDto;
@@ -25,6 +29,7 @@ const emit = defineEmits<{
 
 const content = computed(() => props.card.content as SemanticQaContent);
 
+const studyRoot = ref<HTMLElement | null>(null);
 const userAnswer = ref('');
 const hintLevelUsed = ref(0);
 const submitting = ref(false);
@@ -101,6 +106,18 @@ function verdictMeta(verdict?: string): { label: string; type: 'success' | 'warn
   return { label: '暂不可判定 (Unverifiable)', type: 'info' };
 }
 
+watch(
+  [() => props.card.id, result],
+  () => {
+    if (!result.value) {
+      focusFirstStudyInput(studyRoot.value);
+    } else {
+      blurActiveElement();
+    }
+  },
+  { immediate: true, flush: 'post' },
+);
+
 useStudyShortcuts({
   onPrimarySubmit() {
     if (result.value) {
@@ -118,7 +135,7 @@ useStudyShortcuts({
 </script>
 
 <template>
-  <div class="rf-study-box">
+  <div ref="studyRoot" class="rf-study-box">
     <div class="rf-prompt">{{ card.prompt }}</div>
 
     <div v-if="!result">

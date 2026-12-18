@@ -11,7 +11,7 @@ import { ApiClientError } from '@/api/client';
 import { submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
-import { useStudyShortcuts } from '@/composables/useStudyShortcuts';
+import { blurActiveElement, useStudyShortcuts } from '@/composables/useStudyShortcuts';
 
 const props = defineProps<{
   card: CardDto;
@@ -69,6 +69,12 @@ async function rate(rating: FsrsRating) {
     submitting.value = false;
   }
 }
+
+// Keep scratchpad optional so Space flips immediately on front and 1-4 rates immediately on back
+watch([() => props.card.id, revealed], () => blurActiveElement(), {
+  immediate: true,
+  flush: 'post',
+});
 
 useStudyShortcuts({
   onPrimarySubmit() {

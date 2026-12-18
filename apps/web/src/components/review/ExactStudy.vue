@@ -12,7 +12,11 @@ import { ApiClientError } from '@/api/client';
 import { RATING_LABELS, submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
-import { useStudyShortcuts } from '@/composables/useStudyShortcuts';
+import {
+  blurActiveElement,
+  focusFirstStudyInput,
+  useStudyShortcuts,
+} from '@/composables/useStudyShortcuts';
 
 const props = defineProps<{
   card: CardDto;
@@ -30,6 +34,7 @@ type StudyPhase = 'direct' | 'chunked' | 'timed';
 type ChunkStage = 'preview' | 'practice_current' | 'practice_cumulative';
 type CueLevel = 'off' | 'first' | 'full';
 
+const studyRoot = ref<HTMLElement | null>(null);
 const studyMode = ref<StudyPhase>('direct');
 const cueLevel = ref<CueLevel>('off');
 const chunkSize = ref(2);
@@ -319,6 +324,22 @@ function diffTokenTitle(type: 'equal' | 'missing' | 'extra'): string {
   return '多写或写错的字（标准答案中没有）';
 }
 
+watch(
+  [() => props.card.id, studyMode, inRecallStage, chunkStage, chunkJudgeResult, result],
+  () => {
+    const inActiveInput =
+      !result.value &&
+      (inRecallStage.value ||
+        (studyMode.value === 'chunked' && chunkStage.value !== 'preview' && !chunkJudgeResult.value));
+    if (inActiveInput) {
+      focusFirstStudyInput(studyRoot.value);
+    } else {
+      blurActiveElement();
+    }
+  },
+  { immediate: true, flush: 'post' },
+);
+
 useStudyShortcuts({
   onPrimarySubmit() {
     if (result.value) {
@@ -391,7 +412,7 @@ useStudyShortcuts({
 </script>
 
 <template>
-  <div class="rf-study-box">
+  <div ref="studyRoot" class="rf-study-box">
     <div class="rf-prompt">{{ card.prompt }}</div>
 
     <div class="rf-submode-bar">

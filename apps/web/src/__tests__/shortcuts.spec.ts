@@ -1,7 +1,11 @@
 import { mount } from '@vue/test-utils';
 import { describe, expect, it, vi } from 'vitest';
-import { defineComponent } from 'vue';
-import { useStudyShortcuts } from '@/composables/useStudyShortcuts';
+import { defineComponent, nextTick } from 'vue';
+import {
+  blurActiveElement,
+  focusFirstStudyInput,
+  useStudyShortcuts,
+} from '@/composables/useStudyShortcuts';
 
 describe('useStudyShortcuts', () => {
   it('handles Ctrl+Enter inside textarea while blocking single-key shortcuts while typing or IME composing', () => {
@@ -58,6 +62,27 @@ describe('useStudyShortcuts', () => {
     expect(onSnowball).toHaveBeenCalledTimes(1);
     expect(onPrimaryAction).toHaveBeenCalledTimes(1);
     expect(onBack).toHaveBeenCalledTimes(1);
+
+    wrapper.unmount();
+  });
+
+  it('auto-focuses primary study input on desktop and clears lingering button focus', async () => {
+    const Host = defineComponent({
+      template: '<div><button class="btn">btn</button><textarea class="editor" /></div>',
+    });
+
+    const wrapper = mount(Host, { attachTo: document.body });
+    const btn = wrapper.find('button').element;
+    const textarea = wrapper.find('textarea').element;
+
+    btn.focus();
+    expect(document.activeElement).toBe(btn);
+    blurActiveElement();
+    expect(document.activeElement).not.toBe(btn);
+
+    focusFirstStudyInput(wrapper.element as HTMLElement);
+    await nextTick();
+    expect(document.activeElement).toBe(textarea);
 
     wrapper.unmount();
   });

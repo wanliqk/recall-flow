@@ -12,7 +12,11 @@ import { ApiClientError } from '@/api/client';
 import { RATING_LABELS, submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
-import { useStudyShortcuts } from '@/composables/useStudyShortcuts';
+import {
+  blurActiveElement,
+  focusFirstStudyInput,
+  useStudyShortcuts,
+} from '@/composables/useStudyShortcuts';
 
 const props = defineProps<{
   card: CardDto;
@@ -27,6 +31,7 @@ const emit = defineEmits<{
 const content = computed(() => props.card.content as ClozeContent);
 const parsed = computed(() => parseClozeTemplate(content.value.template ?? ''));
 
+const studyRoot = ref<HTMLElement | null>(null);
 const inputMode = ref<'blanks' | 'full_text'>('blanks');
 const blankAnswers = ref<string[]>([]);
 const fullTextInput = ref('');
@@ -99,6 +104,18 @@ async function onSubmit() {
   }
 }
 
+watch(
+  [() => props.card.id, inputMode, result],
+  () => {
+    if (!result.value) {
+      focusFirstStudyInput(studyRoot.value);
+    } else {
+      blurActiveElement();
+    }
+  },
+  { immediate: true, flush: 'post' },
+);
+
 useStudyShortcuts({
   onPrimarySubmit() {
     if (result.value) {
@@ -116,7 +133,7 @@ useStudyShortcuts({
 </script>
 
 <template>
-  <div class="rf-study-box">
+  <div ref="studyRoot" class="rf-study-box">
     <div class="rf-prompt">{{ card.prompt }}</div>
 
     <div class="rf-submode-bar">
