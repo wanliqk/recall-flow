@@ -1814,11 +1814,14 @@ useStudyShortcuts({
 }
 
 .rf-para-pill.is-in-range {
-  box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.28);
+  box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.35);
   border-color: #16a34a;
-  background: #f0fdf4;
-  color: #15803d;
   font-weight: 600;
+}
+
+.rf-para-pill.is-weak.is-in-range {
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.25);
+  border-color: #ef4444;
 }
 
 .rf-chunk-head-main {
