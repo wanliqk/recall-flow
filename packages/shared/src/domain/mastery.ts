@@ -269,8 +269,13 @@ export function computeMultiDimAutoRating(input: MultiDimRatingInput): MultiDimR
   // 2. Independence (hints & peeking)
   let penalized = false;
   if (input.hintLevelUsed >= 2) {
+    const lowered = rating > 2;
     rating = Math.min(rating, 2) as FsrsRating;
-    factors.push(`使用 ${input.hintLevelUsed} 级提示/完整骨架（封顶 Hard）`);
+    factors.push(
+      lowered
+        ? `使用 ${input.hintLevelUsed} 级提示/完整骨架（封顶 Hard）`
+        : `使用 ${input.hintLevelUsed} 级提示/完整骨架`,
+    );
     penalized = true;
   } else if (input.hintLevelUsed === 1) {
     rating = Math.min(rating, 3) as FsrsRating;
@@ -279,8 +284,11 @@ export function computeMultiDimAutoRating(input: MultiDimRatingInput): MultiDimR
   }
 
   if (peekCount > 0) {
+    const lowered = rating > 2;
     rating = Math.min(rating, 2) as FsrsRating;
-    factors.push(`偷看原文 ${peekCount} 次（封顶 Hard）`);
+    factors.push(
+      lowered ? `偷看原文 ${peekCount} 次（封顶 Hard）` : `偷看原文 ${peekCount} 次`,
+    );
     penalized = true;
   }
 
@@ -294,11 +302,16 @@ export function computeMultiDimAutoRating(input: MultiDimRatingInput): MultiDimR
 
   if (durationSec !== null) {
     if (durationSec > slowMinSec) {
+      const lowered = rating > 2;
       rating = Math.min(rating, 2) as FsrsRating;
       factors.push(
         input.mode === 'speech'
-          ? `用时 ${durationSec}s 超目标 1.5 倍（降档 Hard）`
-          : `用时 ${durationSec}s 提取偏慢（降档 Hard）`,
+          ? lowered
+            ? `用时 ${durationSec}s 超目标 1.5 倍（降档 Hard）`
+            : `用时 ${durationSec}s 超目标 1.5 倍`
+          : lowered
+            ? `用时 ${durationSec}s 提取偏慢（降档 Hard）`
+            : `用时 ${durationSec}s 提取偏慢`,
       );
       penalized = true;
     } else if (durationSec <= fluentMaxSec) {

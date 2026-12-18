@@ -73,11 +73,12 @@ const historyWeakCount = ref(0);
 
 const userSpeech = ref('');
 const fullPracticeResult = ref<SpeechJudgeResult | null>(null);
+const showOnlyMissedInResult = ref(false);
+const fullInputStartedAt = ref<number | null>(null);
 const hintLevelUsed = ref(0);
 const submitting = ref(false);
 const submitError = ref('');
 const result = ref<SubmitReviewResponse | null>(null);
-const startedAt = ref(Date.now());
 
 // Non-blocking pacing stopwatch
 const elapsedSec = ref(0);
@@ -106,6 +107,17 @@ function toggleStopwatch() {
 function resetStopwatch() {
   stopStopwatch();
   elapsedSec.value = 0;
+  fullInputStartedAt.value = null;
+}
+
+function ensureFullTimerStarted() {
+  if (result.value || subMode.value !== 'full') return;
+  if (fullInputStartedAt.value === null) {
+    fullInputStartedAt.value = Date.now();
+  }
+  if (!timerActive.value && elapsedSec.value === 0) {
+    toggleStopwatch();
+  }
 }
 
 function formatClock(sec: number): string {
@@ -353,6 +365,33 @@ const judgeResult = computed(
   () => (result.value?.judgeResult as SpeechJudgeResult | undefined) ?? null,
 );
 
+function extractMissedParagraphs(res: SpeechJudgeResult | null) {
+  if (!res) return [];
+  return res.paragraphResults
+    .filter((pr) => pr.missedKeywords.length > 0 || !pr.passed)
+    .map((pr) => ({
+      index: pr.index,
+      sectionTitle: hasMultiSections.value ? sectionTitleForIndex(pr.index) : '',
+      missedKeywords: pr.missedKeywords,
+      coverage: pr.coverage,
+    }));
+}
+
+const fullPracticeMissed = computed(() => extractMissedParagraphs(fullPracticeResult.value));
+const officialResultMissed = computed(() => extractMissedParagraphs(judgeResult.value));
+
+const displayedFullPracticeParagraphs = computed(() => {
+  const list = fullPracticeResult.value?.paragraphResults ?? [];
+  if (!showOnlyMissedInResult.value || fullPracticeMissed.value.length === 0) return list;
+  return list.filter((pr) => pr.missedKeywords.length > 0 || !pr.passed);
+});
+
+const displayedOfficialParagraphs = computed(() => {
+  const list = judgeResult.value?.paragraphResults ?? [];
+  if (!showOnlyMissedInResult.value || officialResultMissed.value.length === 0) return list;
+  return list.filter((pr) => pr.missedKeywords.length > 0 || !pr.passed);
+});
+
 const chunkRangeStart = computed(() => {
   if (chunkStage.value === 'practice_delayed_section' && activeDelayedSection.value) {
     return activeDelayedSection.value.startIndex;
@@ -557,25 +596,38 @@ function resetState() {
   resetChunk();
   userSpeech.value = '';
   fullPracticeResult.value = null;
+  showOnlyMissedInResult.value = false;
+  fullInputStartedAt.value = null;
   hintLevelUsed.value = 0;
   peekCount.value = 0;
   warmedUpWithChunks.value = false;
   submitError.value = '';
   result.value = null;
-  startedAt.value = Date.now();
   void loadHistoricalWeakness(props.card.id);
 }
 
 watch(() => props.card.id, resetState, { immediate: true });
 
+watch(userSpeech, (next, prev) => {
+  if (!prev?.trim() && next.trim()) {
+    ensureFullTimerStarted();
+  }
+});
+
 watch(subMode, (mode) => {
   if (mode === 'chunked') {
+    stopStopwatch();
     resetChunk();
     fullPracticeResult.value = null;
+    showOnlyMissedInResult.value = false;
   } else {
     weakFocusOnly.value = false;
     resetChunk();
     fullPracticeResult.value = null;
+    showOnlyMissedInResult.value = false;
+    if (!userSpeech.value.trim()) {
+      resetStopwatch();
+    }
   }
 });
 
@@ -730,6 +782,7 @@ function runFullTeleprompterPractice() {
 function retryFullPractice() {
   userSpeech.value = '';
   fullPracticeResult.value = null;
+  showOnlyMissedInResult.value = false;
   resetStopwatch();
 }
 
@@ -738,6 +791,7 @@ function startBlindOfficialExam() {
   subMode.value = 'full';
   userSpeech.value = '';
   fullPracticeResult.value = null;
+  showOnlyMissedInResult.value = false;
   submitError.value = '';
   resetStopwatch();
 }
@@ -750,12 +804,22 @@ async function submitOfficialBlindToServer(text: string) {
   stopStopwatch();
   submitError.value = '';
   submitting.value = true;
+
+  // Measure ONLY actual full-speech answering duration (never idle or chunk-warmup time)
+  let actualDurationMs: number | undefined;
+  if (elapsedSec.value > 0) {
+    actualDurationMs = elapsedSec.value * 1000;
+  } else if (fullInputStartedAt.value !== null) {
+    actualDurationMs = Math.max(1000, Date.now() - fullInputStartedAt.value);
+    elapsedSec.value = Math.max(1, Math.round(actualDurationMs / 1000));
+  }
+
   try {
     const res = await submitReview({
       cardId: props.card.id,
       mode: 'speech',
       userSpeech: text,
-      durationMs: elapsedSec.value > 0 ? elapsedSec.value * 1000 : Date.now() - startedAt.value,
+      ...(actualDurationMs !== undefined ? { durationMs: actualDurationMs } : {}),
       hintLevelUsed: hintLevelUsed.value,
       ...(props.practiceOnly ? { practiceOnly: true } : {}),
       context: {
@@ -765,6 +829,7 @@ async function submitOfficialBlindToServer(text: string) {
         warmedUpWithChunks: warmedUpWithChunks.value,
       },
     });
+    showOnlyMissedInResult.value = false;
     result.value = res;
     if (res.judgeResult) {
       updateParagraphStatusesFromJudge(0, res.judgeResult as SpeechJudgeResult);
@@ -910,10 +975,17 @@ useStudyShortcuts({
         <el-tag :type="elapsedSec > targetSec ? 'warning' : 'info'" size="small" effect="plain">
           用时 {{ formatClock(elapsedSec) }} / 目标 {{ formatClock(targetSec) }}
         </el-tag>
-        <el-button size="small" text @click="toggleStopwatch">
+        <el-button size="small" text :disabled="Boolean(result)" @click="toggleStopwatch">
           {{ timerActive ? '暂停' : '计时' }}
         </el-button>
-        <el-button v-if="elapsedSec > 0" size="small" text @click="resetStopwatch">重置</el-button>
+        <el-button
+          v-if="elapsedSec > 0 && !result"
+          size="small"
+          text
+          @click="resetStopwatch"
+        >
+          重置
+        </el-button>
       </div>
     </div>
 
@@ -1406,15 +1478,56 @@ useStudyShortcuts({
           style="margin-bottom: 12px"
         />
 
+        <div v-if="fullPracticeMissed.length > 0" class="rf-missed-summary">
+          <div class="rf-missed-summary-head">
+            <strong>
+              漏讲要点速览（涉及 {{ fullPracticeMissed.length }} 句）：
+            </strong>
+            <el-button
+              size="small"
+              text
+              type="primary"
+              @click="showOnlyMissedInResult = !showOnlyMissedInResult"
+            >
+              {{
+                showOnlyMissedInResult
+                  ? `显示全部 (${fullPracticeResult.paragraphResults.length} 句)`
+                  : `只看漏讲句 (${fullPracticeMissed.length})`
+              }}
+            </el-button>
+          </div>
+          <div class="rf-missed-summary-rows">
+            <div v-for="m in fullPracticeMissed" :key="m.index" class="rf-missed-summary-row">
+              <span class="rf-missed-loc">
+                {{ m.sectionTitle ? `${m.sectionTitle} · ` : '' }}第 {{ m.index + 1 }} 句：
+              </span>
+              <el-tag
+                v-for="kw in m.missedKeywords"
+                :key="kw"
+                size="small"
+                type="danger"
+                effect="light"
+              >
+                漏讲：{{ kw }}
+              </el-tag>
+              <el-tag v-if="m.missedKeywords.length === 0" size="small" type="danger" effect="light">
+                覆盖率 {{ Math.round(m.coverage * 100) }}%
+              </el-tag>
+            </div>
+          </div>
+        </div>
+
         <div class="rf-para-results">
           <div
-            v-for="pr in fullPracticeResult.paragraphResults"
+            v-for="pr in displayedFullPracticeParagraphs"
             :key="pr.index"
             class="rf-para-result-card"
             :class="pr.passed ? 'is-ok' : 'is-miss'"
           >
             <div class="rf-para-result-tags">
-              <strong>第 {{ pr.index + 1 }} 段（{{ Math.round(pr.coverage * 100) }}%）：</strong>
+              <strong>
+                {{ hasMultiSections ? `${sectionTitleForIndex(pr.index)} · ` : '' }}第 {{ pr.index + 1 }} 句（{{ Math.round(pr.coverage * 100) }}%）：
+              </strong>
               <el-tag v-for="kw in pr.matchedKeywords" :key="`m-${kw}`" size="small" type="success">
                 {{ formatMatchedKwLabel(pr, kw) }}
               </el-tag>
@@ -1594,15 +1707,56 @@ useStudyShortcuts({
         <span>{{ result.ratingReason }}</span>
       </div>
 
+      <div v-if="officialResultMissed.length > 0" class="rf-missed-summary">
+        <div class="rf-missed-summary-head">
+          <strong>
+            漏讲要点速览（涉及 {{ officialResultMissed.length }} 句）：
+          </strong>
+          <el-button
+            size="small"
+            text
+            type="primary"
+            @click="showOnlyMissedInResult = !showOnlyMissedInResult"
+          >
+            {{
+              showOnlyMissedInResult
+                ? `显示全部 (${judgeResult.paragraphResults.length} 句)`
+                : `只看漏讲句 (${officialResultMissed.length})`
+            }}
+          </el-button>
+        </div>
+        <div class="rf-missed-summary-rows">
+          <div v-for="m in officialResultMissed" :key="m.index" class="rf-missed-summary-row">
+            <span class="rf-missed-loc">
+              {{ m.sectionTitle ? `${m.sectionTitle} · ` : '' }}第 {{ m.index + 1 }} 句：
+            </span>
+            <el-tag
+              v-for="kw in m.missedKeywords"
+              :key="kw"
+              size="small"
+              type="danger"
+              effect="light"
+            >
+              漏讲：{{ kw }}
+            </el-tag>
+            <el-tag v-if="m.missedKeywords.length === 0" size="small" type="danger" effect="light">
+              覆盖率 {{ Math.round(m.coverage * 100) }}%
+            </el-tag>
+          </div>
+        </div>
+      </div>
+
       <div class="rf-para-results">
         <div
-          v-for="pr in judgeResult.paragraphResults"
+          v-for="pr in displayedOfficialParagraphs"
           :key="pr.index"
           class="rf-para-result-card"
           :class="pr.passed ? 'is-ok' : 'is-miss'"
         >
           <div class="rf-para-result-tags">
-            <strong>第 {{ pr.index + 1 }} 段（{{ Math.round(pr.coverage * 100) }}%）：</strong>
+            <strong>
+              {{ hasMultiSections ? `${sectionTitleForIndex(pr.index)} · ` : '' }}第 {{ pr.index + 1 }} 句（{{ Math.round(pr.coverage * 100) }}%）：
+            </strong>
             <el-tag v-for="kw in pr.matchedKeywords" :key="`m-${kw}`" size="small" type="success">
               ✓ {{ kw }}
             </el-tag>
@@ -2086,6 +2240,42 @@ useStudyShortcuts({
   margin-bottom: 12px;
   font-size: 12px;
   color: var(--rf-text-muted);
+}
+
+.rf-missed-summary {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.rf-missed-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #991b1b;
+  margin-bottom: 6px;
+}
+
+.rf-missed-summary-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rf-missed-summary-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rf-missed-loc {
+  font-weight: 600;
+  color: #7f1d1d;
 }
 
 .rf-peek-content {

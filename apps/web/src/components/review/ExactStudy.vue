@@ -160,6 +160,7 @@ function startTimedRecall() {
   timerRemaining.value = timerLimitSec.value;
   timerRunning.value = true;
   inRecallStage.value = true;
+  startedAt.value = Date.now();
   timerId = setInterval(() => {
     if (timerRemaining.value <= 1) {
       timerRemaining.value = 0;
@@ -261,6 +262,7 @@ function enterFullOfficialRecall() {
   inRecallStage.value = true;
   userText.value = '';
   submitError.value = '';
+  startedAt.value = Date.now();
 }
 
 function appendSpeech(text: string) {
