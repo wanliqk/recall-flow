@@ -28,6 +28,7 @@ const errorMessage = ref('');
 const completedCount = ref(0);
 const includeAllMode = ref(false);
 const updateFsrs = ref(true);
+const currentCardSubmitted = ref(false);
 const lastSubmitRecorded = ref(true);
 const sessionRoundKey = ref(0);
 const nextShortTermDueAt = ref<number | null>(null);
@@ -156,6 +157,7 @@ async function loadQueue(
     });
     queue.value = res.items;
     currentIndex.value = 0;
+    currentCardSubmitted.value = false;
     sessionRoundKey.value += 1;
     if (!options?.preserveCompleted) {
       completedCount.value = 0;
@@ -182,6 +184,7 @@ async function loadQueue(
 }
 
 function handleCardCompleted(res: SubmitReviewResponse) {
+  currentCardSubmitted.value = false;
   completedCount.value += 1;
   lastSubmitRecorded.value = res.recorded;
   clearedWorkingMemoryForNext.value = false;
@@ -260,6 +263,7 @@ onBeforeUnmount(stopCountdownTimer);
           <el-switch
             v-model="updateFsrs"
             size="small"
+            :disabled="currentCardSubmitted"
             active-text="更新 FSRS"
             inactive-text="仅练习"
           />
@@ -381,8 +385,10 @@ onBeforeUnmount(stopCountdownTimer);
         :key="`${currentCard.id}-${sessionRoundKey}`"
         :card="currentCard"
         :practice-only="effectivePracticeOnly"
+        :is-single-card="isSingleCardMode"
         :review-context="currentReviewContext"
         @completed="handleCardCompleted"
+        @result-shown="currentCardSubmitted = $event"
       />
     </el-card>
 

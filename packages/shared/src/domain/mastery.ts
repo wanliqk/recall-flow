@@ -39,6 +39,7 @@ export function normalizeReviewContext(context?: ReviewContext | null): ReviewCo
     ...(context?.clearedWorkingMemory !== undefined
       ? { clearedWorkingMemory: context.clearedWorkingMemory }
       : {}),
+    ...(context?.inputMethod !== undefined ? { inputMethod: context.inputMethod } : {}),
   };
 }
 
@@ -206,9 +207,33 @@ export interface MultiDimRatingOutput {
   reason: string;
 }
 
-function estimateFluentSec(input: MultiDimRatingInput): { fluentMaxSec: number; slowMinSec: number } {
+export function formatDurationLabel(sec: number): string {
+  const s = Math.max(1, Math.round(sec));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem > 0 ? `${m} 分 ${rem} 秒` : `${m} 分钟`;
+}
+
+function estimateFluentSec(input: MultiDimRatingInput): {
+  fluentMaxSec: number;
+  slowMinSec: number | null;
+} {
   if (input.mode === 'speech') {
     const target = Math.max(15, input.targetDurationSec ?? 60);
+    if (input.context?.inputMethod === 'typing') {
+      // Target duration is for spoken delivery; do not demote pure keyboard typing to Hard
+      return {
+        fluentMaxSec: Math.round(target * 2.5),
+        slowMinSec: null,
+      };
+    }
+    if (input.context?.inputMethod === 'mixed') {
+      return {
+        fluentMaxSec: Math.round(target * 1.5),
+        slowMinSec: Math.max(45, Math.round(target * 2.5)),
+      };
+    }
     return {
       fluentMaxSec: Math.round(target * 1.15),
       slowMinSec: Math.max(30, Math.round(target * 1.5)),
@@ -297,22 +322,21 @@ export function computeMultiDimAutoRating(input: MultiDimRatingInput): MultiDimR
     input.durationMs !== undefined && input.durationMs > 0
       ? Math.max(1, Math.round(input.durationMs / 1000))
       : null;
+  const durationLabel = durationSec !== null ? formatDurationLabel(durationSec) : null;
   const { fluentMaxSec, slowMinSec } = estimateFluentSec(input);
   let isFluent = false;
 
-  if (durationSec !== null) {
-    if (durationSec > slowMinSec) {
+  if (durationSec !== null && durationLabel !== null) {
+    if (slowMinSec !== null && durationSec > slowMinSec) {
       const lowered = rating > 2;
       rating = Math.min(rating, 2) as FsrsRating;
-      factors.push(
+      const slowDetail =
         input.mode === 'speech'
-          ? lowered
-            ? `用时 ${durationSec}s 超目标 1.5 倍（降档 Hard）`
-            : `用时 ${durationSec}s 超目标 1.5 倍`
-          : lowered
-            ? `用时 ${durationSec}s 提取偏慢（降档 Hard）`
-            : `用时 ${durationSec}s 提取偏慢`,
-      );
+          ? ctx?.inputMethod === 'mixed'
+            ? `用时 ${durationLabel} 偏慢`
+            : `用时 ${durationLabel} 超目标 1.5 倍`
+          : `用时 ${durationLabel} 提取偏慢`;
+      factors.push(lowered ? `${slowDetail}（降档 Hard）` : slowDetail);
       penalized = true;
     } else if (durationSec <= fluentMaxSec) {
       isFluent = true;
@@ -334,14 +358,18 @@ export function computeMultiDimAutoRating(input: MultiDimRatingInput): MultiDimR
     challengeTags.length > 0
   ) {
     rating = 4;
-    factors.push('零提示', ...challengeTags, `流畅完成（${durationSec}s）`, '自动晋升 Easy');
+    factors.push('零提示', ...challengeTags, `流畅完成（${durationLabel}）`, '自动晋升 Easy');
   } else if (!penalized) {
     factors.push('零提示');
     if (ctx?.warmedUpWithChunks) {
       factors.push('经分段热身');
     }
-    if (durationSec !== null) {
-      factors.push(`用时 ${durationSec}s`);
+    if (durationLabel !== null) {
+      if (input.mode === 'speech' && ctx?.inputMethod === 'typing') {
+        factors.push(`键盘输入用时 ${durationLabel}（不按口语时长降档）`);
+      } else {
+        factors.push(`用时 ${durationLabel}`);
+      }
     }
   }
 

@@ -24,6 +24,9 @@ export type ReviewQueueSource = z.infer<typeof ReviewQueueSourceSchema>;
 export const ReviewInterferenceLevelSchema = z.enum(['low', 'medium', 'high']);
 export type ReviewInterferenceLevel = z.infer<typeof ReviewInterferenceLevelSchema>;
 
+export const ReviewInputMethodSchema = z.enum(['voice', 'typing', 'mixed']);
+export type ReviewInputMethod = z.infer<typeof ReviewInputMethodSchema>;
+
 export const ReviewContextSchema = z.object({
   queueSource: ReviewQueueSourceSchema.default('mixed'),
   interferenceLevel: ReviewInterferenceLevelSchema.optional(),
@@ -31,6 +34,7 @@ export const ReviewContextSchema = z.object({
   peekCount: z.number().int().min(0).max(99).optional(),
   warmedUpWithChunks: z.boolean().optional(),
   clearedWorkingMemory: z.boolean().optional(),
+  inputMethod: ReviewInputMethodSchema.optional(),
 });
 
 export type ReviewContext = z.infer<typeof ReviewContextSchema>;

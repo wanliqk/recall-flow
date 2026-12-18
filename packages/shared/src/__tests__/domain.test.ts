@@ -334,7 +334,7 @@ describe('speech presentation anchor judge', () => {
     expect(promoted.rating).toBe(4);
     expect(promoted.reason).toContain('晋升 Easy');
 
-    // 2. Slow pace (> 1.5x target duration) -> downgrades to Hard (2)
+    // 2. Slow oral pace (> 1.5x target duration) -> downgrades to Hard (2) with formatted duration
     const slow = computeMultiDimAutoRating({
       mode: 'speech',
       rawRating: 3,
@@ -343,10 +343,26 @@ describe('speech presentation anchor judge', () => {
       hintLevelUsed: 0,
       durationMs: 110_000,
       targetDurationSec: 60,
-      context: { queueSource: 'mixed', peekCount: 0 },
+      context: { queueSource: 'mixed', peekCount: 0, inputMethod: 'voice' },
     });
     expect(slow.rating).toBe(2);
+    expect(slow.reason).toContain('1 分 50 秒');
     expect(slow.reason).toContain('降档 Hard');
+
+    // 2b. Pure keyboard typing in speech mode -> does NOT downgrade 100% accurate recall to Hard
+    const typedLong = computeMultiDimAutoRating({
+      mode: 'speech',
+      rawRating: 3,
+      passed: true,
+      perfectAccuracy: true,
+      hintLevelUsed: 0,
+      durationMs: 621_000,
+      targetDurationSec: 60,
+      context: { queueSource: 'single', peekCount: 0, inputMethod: 'typing' },
+    });
+    expect(typedLong.rating).toBe(3);
+    expect(typedLong.reason).toContain('10 分 21 秒');
+    expect(typedLong.reason).toContain('键盘输入');
 
     // 3. Peeked at original text -> caps to Hard (2)
     const peeked = computeMultiDimAutoRating({

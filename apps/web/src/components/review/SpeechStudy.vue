@@ -7,12 +7,13 @@ import {
   resolveSpeechSections,
   type CardDto,
   type ReviewContext,
+  type ReviewInputMethod,
   type SpeechContent,
   type SpeechJudgeResult,
   type SpeechParagraphResult,
   type SubmitReviewResponse,
 } from '@recall-flow/shared';
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ApiClientError } from '@/api/client';
 import { fetchSpeechWeakness, RATING_LABELS, submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
@@ -26,11 +27,13 @@ import {
 const props = defineProps<{
   card: CardDto;
   practiceOnly?: boolean;
+  isSingleCard?: boolean;
   reviewContext?: ReviewContext;
 }>();
 
 const emit = defineEmits<{
   (e: 'completed', res: SubmitReviewResponse): void;
+  (e: 'result-shown', shown: boolean): void;
 }>();
 
 const content = computed(() => props.card.content as SpeechContent);
@@ -72,54 +75,79 @@ const moduleCompletionMap = ref<Record<number, ModuleCompletionEntry>>({});
 const historyWeakCount = ref(0);
 
 const userSpeech = ref('');
+const voiceCharCount = ref(0);
 const fullPracticeResult = ref<SpeechJudgeResult | null>(null);
 const showOnlyMissedInResult = ref(false);
+const showOfficialDetails = ref(true);
 const fullInputStartedAt = ref<number | null>(null);
 const hintLevelUsed = ref(0);
 const submitting = ref(false);
 const submitError = ref('');
 const result = ref<SubmitReviewResponse | null>(null);
 
-// Non-blocking pacing stopwatch
+// Non-blocking pacing stopwatch with tab-hidden & inactivity auto-pause
+const IDLE_PAUSE_MS = 30_000;
 const elapsedSec = ref(0);
 const timerActive = ref(false);
+const autoPausedReason = ref<'hidden' | 'idle' | null>(null);
+let lastActivityAt = 0;
 let stopwatchId: ReturnType<typeof setInterval> | null = null;
 
-function stopStopwatch() {
+function stopStopwatch(reason: 'hidden' | 'idle' | null = null) {
   if (stopwatchId !== null) {
     clearInterval(stopwatchId);
     stopwatchId = null;
   }
   timerActive.value = false;
+  autoPausedReason.value = reason;
 }
 
 function toggleStopwatch() {
   if (timerActive.value) {
-    stopStopwatch();
+    stopStopwatch(null);
     return;
   }
+  autoPausedReason.value = null;
+  lastActivityAt = Date.now();
   timerActive.value = true;
   stopwatchId = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      stopStopwatch('hidden');
+      return;
+    }
+    if (lastActivityAt > 0 && Date.now() - lastActivityAt >= IDLE_PAUSE_MS) {
+      stopStopwatch('idle');
+      return;
+    }
     elapsedSec.value += 1;
   }, 1000);
 }
 
+function handleVisibilityChange() {
+  if (typeof document !== 'undefined' && document.hidden && timerActive.value) {
+    stopStopwatch('hidden');
+  }
+}
+
 function resetStopwatch() {
-  stopStopwatch();
+  stopStopwatch(null);
   elapsedSec.value = 0;
   fullInputStartedAt.value = null;
+  lastActivityAt = 0;
 }
 
 function restartFullSpeech() {
   resetStopwatch();
   userSpeech.value = '';
+  voiceCharCount.value = 0;
   submitError.value = '';
 }
 
 function ensureFullTimerStarted() {
   if (result.value || subMode.value !== 'full') return;
+  lastActivityAt = Date.now();
   if (fullInputStartedAt.value === null) {
-    fullInputStartedAt.value = Date.now();
+    fullInputStartedAt.value = lastActivityAt;
   }
   if (!timerActive.value) {
     toggleStopwatch();
@@ -367,6 +395,14 @@ function sectionTitleForIndex(absIdx: number): string {
   return sec?.title ?? '';
 }
 
+function formatParagraphLocation(absIdx: number): string {
+  if (!hasMultiSections.value) return `第 ${absIdx + 1} 句`;
+  const sec = resolvedSections.value.find((s) => absIdx >= s.startIndex && absIdx <= s.endIndex);
+  if (!sec) return `第 ${absIdx + 1} 句`;
+  const localNum = absIdx - sec.startIndex + 1;
+  return `${sec.title} · 第 ${localNum} 句（全文第 ${absIdx + 1} 句）`;
+}
+
 const judgeResult = computed(
   () => (result.value?.judgeResult as SpeechJudgeResult | undefined) ?? null,
 );
@@ -601,8 +637,10 @@ function resetState() {
   historyWeakCount.value = 0;
   resetChunk();
   userSpeech.value = '';
+  voiceCharCount.value = 0;
   fullPracticeResult.value = null;
   showOnlyMissedInResult.value = false;
+  showOfficialDetails.value = true;
   fullInputStartedAt.value = null;
   hintLevelUsed.value = 0;
   peekCount.value = 0;
@@ -614,8 +652,18 @@ function resetState() {
 
 watch(() => props.card.id, resetState, { immediate: true });
 
+watch(
+  () => Boolean(result.value),
+  (shown) => emit('result-shown', shown),
+  { immediate: true },
+);
+
 watch(userSpeech, (next, prev) => {
-  if (next.trim() && next !== prev) {
+  if (!next.trim()) {
+    voiceCharCount.value = 0;
+    return;
+  }
+  if (next !== prev) {
     ensureFullTimerStarted();
   }
 });
@@ -642,11 +690,23 @@ watch(cueMode, () => {
   fullPracticeResult.value = null;
 });
 
-onBeforeUnmount(stopStopwatch);
+onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+  }
+});
+
+onBeforeUnmount(() => {
+  stopStopwatch();
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }
+});
 
 function appendFullSpeech(text: string) {
   const trimmed = text.trim();
   if (!trimmed) return;
+  voiceCharCount.value += trimmed.length;
   userSpeech.value = userSpeech.value ? `${userSpeech.value} ${trimmed}` : trimmed;
 }
 
@@ -787,6 +847,7 @@ function runFullTeleprompterPractice() {
 
 function retryFullPractice() {
   userSpeech.value = '';
+  voiceCharCount.value = 0;
   fullPracticeResult.value = null;
   showOnlyMissedInResult.value = false;
   resetStopwatch();
@@ -796,6 +857,7 @@ function startBlindOfficialExam() {
   cueMode.value = 'off';
   subMode.value = 'full';
   userSpeech.value = '';
+  voiceCharCount.value = 0;
   fullPracticeResult.value = null;
   showOnlyMissedInResult.value = false;
   submitError.value = '';
@@ -820,6 +882,14 @@ async function submitOfficialBlindToServer(text: string) {
     elapsedSec.value = Math.max(1, Math.round(actualDurationMs / 1000));
   }
 
+  const trimmedLen = text.trim().length;
+  const inputMethod: ReviewInputMethod =
+    voiceCharCount.value === 0
+      ? 'typing'
+      : voiceCharCount.value >= trimmedLen * 0.4
+        ? 'voice'
+        : 'mixed';
+
   try {
     const res = await submitReview({
       cardId: props.card.id,
@@ -833,12 +903,20 @@ async function submitOfficialBlindToServer(text: string) {
         queueSource: props.reviewContext?.queueSource ?? 'mixed',
         peekCount: peekCount.value,
         warmedUpWithChunks: warmedUpWithChunks.value,
+        inputMethod,
       },
     });
     showOnlyMissedInResult.value = false;
     result.value = res;
     if (res.judgeResult) {
-      updateParagraphStatusesFromJudge(0, res.judgeResult as SpeechJudgeResult);
+      const speechRes = res.judgeResult as SpeechJudgeResult;
+      updateParagraphStatusesFromJudge(0, speechRes);
+      const hasMissed = speechRes.paragraphResults.some(
+        (pr) => pr.missedKeywords.length > 0 || !pr.passed,
+      );
+      showOfficialDetails.value = hasMissed || speechRes.paragraphResults.length <= 3;
+    } else {
+      showOfficialDetails.value = true;
     }
   } catch (err) {
     submitError.value =
@@ -978,11 +1056,23 @@ useStudyShortcuts({
       </div>
 
       <div class="rf-pace-box">
-        <el-tag :type="elapsedSec > targetSec ? 'warning' : 'info'" size="small" effect="plain">
+        <el-tag
+          :type="elapsedSec > targetSec ? 'warning' : 'info'"
+          size="small"
+          effect="plain"
+          :title="
+            autoPausedReason === 'hidden'
+              ? '切出页面已自动暂停计时，继续输入将自动恢复'
+              : autoPausedReason === 'idle'
+                ? '超过 30 秒无输入已自动暂停计时，继续输入将自动恢复'
+                : undefined
+          "
+        >
           用时 {{ formatClock(elapsedSec) }} / 目标 {{ formatClock(targetSec) }}
+          <template v-if="autoPausedReason && !result"> · 已自动暂停</template>
         </el-tag>
-        <el-button size="small" text :disabled="Boolean(result)" @click="toggleStopwatch">
-          {{ timerActive ? '暂停' : '计时' }}
+        <el-button v-if="!result" size="small" text @click="toggleStopwatch">
+          {{ timerActive ? '暂停' : elapsedSec > 0 ? '继续' : '计时' }}
         </el-button>
         <el-button
           v-if="(elapsedSec > 0 || userSpeech.trim().length > 0) && !result && subMode === 'full'"
@@ -1506,7 +1596,7 @@ useStudyShortcuts({
           <div class="rf-missed-summary-rows">
             <div v-for="m in fullPracticeMissed" :key="m.index" class="rf-missed-summary-row">
               <span class="rf-missed-loc">
-                {{ m.sectionTitle ? `${m.sectionTitle} · ` : '' }}第 {{ m.index + 1 }} 句：
+                {{ formatParagraphLocation(m.index) }}：
               </span>
               <el-tag
                 v-for="kw in m.missedKeywords"
@@ -1533,7 +1623,7 @@ useStudyShortcuts({
           >
             <div class="rf-para-result-tags">
               <strong>
-                {{ hasMultiSections ? `${sectionTitleForIndex(pr.index)} · ` : '' }}第 {{ pr.index + 1 }} 句（{{ Math.round(pr.coverage * 100) }}%）：
+                {{ formatParagraphLocation(pr.index) }}（{{ Math.round(pr.coverage * 100) }}%）：
               </strong>
               <el-tag v-for="kw in pr.matchedKeywords" :key="`m-${kw}`" size="small" type="success">
                 {{ formatMatchedKwLabel(pr, kw) }}
@@ -1707,11 +1797,31 @@ useStudyShortcuts({
         style="margin-bottom: 14px"
       />
 
-      <div v-if="result.rating && result.ratingReason" class="rf-rating-reason">
-        <el-tag size="small" :type="result.rating === 4 ? 'primary' : result.rating === 3 ? 'success' : result.rating === 2 ? 'warning' : 'danger'" effect="light">
-          自动评级：{{ RATING_LABELS[result.rating] }}
-        </el-tag>
-        <span>{{ result.ratingReason }}</span>
+      <div class="rf-result-actions-bar">
+        <div v-if="result.rating && result.ratingReason" class="rf-rating-reason">
+          <el-tag size="small" :type="result.rating === 4 ? 'primary' : result.rating === 3 ? 'success' : result.rating === 2 ? 'warning' : 'danger'" effect="light">
+            自动评级：{{ RATING_LABELS[result.rating] }}
+          </el-tag>
+          <span>{{ result.ratingReason }}</span>
+        </div>
+        <div class="rf-result-actions-right">
+          <el-button
+            v-if="officialResultMissed.length === 0 && judgeResult.paragraphResults.length > 3"
+            size="small"
+            text
+            type="primary"
+            @click="showOfficialDetails = !showOfficialDetails"
+          >
+            {{
+              showOfficialDetails
+                ? '收起逐句明细'
+                : `展开全部 ${judgeResult.paragraphResults.length} 句核对明细`
+            }}
+          </el-button>
+          <el-button type="primary" size="small" @click="emit('completed', result)">
+            {{ isSingleCard ? '完成本次复习' : '下一题' }}
+          </el-button>
+        </div>
       </div>
 
       <div v-if="officialResultMissed.length > 0" class="rf-missed-summary">
@@ -1735,7 +1845,7 @@ useStudyShortcuts({
         <div class="rf-missed-summary-rows">
           <div v-for="m in officialResultMissed" :key="m.index" class="rf-missed-summary-row">
             <span class="rf-missed-loc">
-              {{ m.sectionTitle ? `${m.sectionTitle} · ` : '' }}第 {{ m.index + 1 }} 句：
+              {{ formatParagraphLocation(m.index) }}：
             </span>
             <el-tag
               v-for="kw in m.missedKeywords"
@@ -1753,7 +1863,7 @@ useStudyShortcuts({
         </div>
       </div>
 
-      <div class="rf-para-results">
+      <div v-if="showOfficialDetails" class="rf-para-results">
         <div
           v-for="pr in displayedOfficialParagraphs"
           :key="pr.index"
@@ -1762,10 +1872,10 @@ useStudyShortcuts({
         >
           <div class="rf-para-result-tags">
             <strong>
-              {{ hasMultiSections ? `${sectionTitleForIndex(pr.index)} · ` : '' }}第 {{ pr.index + 1 }} 句（{{ Math.round(pr.coverage * 100) }}%）：
+              {{ formatParagraphLocation(pr.index) }}（{{ Math.round(pr.coverage * 100) }}%）：
             </strong>
             <el-tag v-for="kw in pr.matchedKeywords" :key="`m-${kw}`" size="small" type="success">
-              ✓ {{ kw }}
+              {{ formatMatchedKwLabel(pr, kw) }}
             </el-tag>
             <el-tag v-for="kw in pr.missedKeywords" :key="`x-${kw}`" size="small" type="danger">
               漏讲：{{ kw }}
@@ -1807,8 +1917,10 @@ useStudyShortcuts({
         <strong>备注：</strong>{{ content.notes }}
       </div>
 
-      <div class="rf-next-bar">
-        <el-button type="primary" @click="emit('completed', result)">下一题</el-button>
+      <div v-if="showOfficialDetails && judgeResult.paragraphResults.length > 3" class="rf-next-bar">
+        <el-button type="primary" @click="emit('completed', result)">
+          {{ isSingleCard ? '完成本次复习' : '下一题' }}
+        </el-button>
       </div>
     </div>
   </div>
@@ -2243,12 +2355,31 @@ useStudyShortcuts({
   justify-content: flex-end;
 }
 
+.rf-result-actions-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.rf-result-actions-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.rf-result-actions-right :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
 .rf-rating-reason {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
   font-size: 12px;
   color: var(--rf-text-muted);
 }
