@@ -1,3 +1,4 @@
+import type { CardMode, FsrsRating } from '../schemas/card.js';
 import type {
   CardMasteryProfile,
   CardScheduleDto,
@@ -184,5 +185,155 @@ export function deriveCardMastery(
     maxProvenElapsedDays: 0,
     lastDurationMs: latest.durationMs,
     recentAttemptCount: ordered.length,
+  };
+}
+
+export interface MultiDimRatingInput {
+  mode: CardMode;
+  rawRating: FsrsRating;
+  passed: boolean;
+  perfectAccuracy: boolean;
+  isSelfRated?: boolean;
+  hintLevelUsed: number;
+  durationMs?: number;
+  targetDurationSec?: number;
+  itemCount?: number;
+  context?: ReviewContext | null;
+}
+
+export interface MultiDimRatingOutput {
+  rating: FsrsRating;
+  reason: string;
+}
+
+function estimateFluentSec(input: MultiDimRatingInput): { fluentMaxSec: number; slowMinSec: number } {
+  if (input.mode === 'speech') {
+    const target = Math.max(15, input.targetDurationSec ?? 60);
+    return {
+      fluentMaxSec: Math.round(target * 1.15),
+      slowMinSec: Math.max(30, Math.round(target * 1.5)),
+    };
+  }
+  if (input.mode === 'exact') {
+    const base = Math.max(25, (input.itemCount ?? 3) * 10);
+    return { fluentMaxSec: base, slowMinSec: base * 3 };
+  }
+  if (input.mode === 'cloze') {
+    const base = Math.max(20, (input.itemCount ?? 3) * 8);
+    return { fluentMaxSec: base, slowMinSec: base * 3 };
+  }
+  // semantic_qa
+  return { fluentMaxSec: 60, slowMinSec: 180 };
+}
+
+/**
+ * Transparent multi-dimensional auto-scoring engine combining:
+ * 1) Content accuracy / anchor coverage
+ * 2) Independence (hints & peeking caps)
+ * 3) Retrieval fluency (duration vs target/baseline)
+ * 4) Interference & pressure (cross-deck mixed / cleared working memory / timed)
+ */
+export function computeMultiDimAutoRating(input: MultiDimRatingInput): MultiDimRatingOutput {
+  const ctx = input.context ? normalizeReviewContext(input.context) : null;
+  const peekCount = ctx?.peekCount ?? 0;
+
+  if (!input.passed || input.rawRating === 1) {
+    return {
+      rating: 1,
+      reason: '核心要点未达标，标记为重来 (Again)',
+    };
+  }
+
+  let rating: FsrsRating = input.rawRating;
+  const factors: string[] = [];
+
+  if (input.isSelfRated) {
+    factors.push('自评通过');
+    if (input.hintLevelUsed >= 2 && rating > 2) {
+      rating = 2;
+      factors.push(`使用 ${input.hintLevelUsed} 级提示封顶 Hard`);
+    } else if (input.hintLevelUsed === 1 && rating > 3) {
+      rating = 3;
+      factors.push('使用 1 级提示封顶 Good');
+    }
+    if (peekCount > 0 && rating > 2) {
+      rating = 2;
+      factors.push(`偷看原文 ${peekCount} 次封顶 Hard`);
+    }
+    return { rating, reason: factors.join(' · ') };
+  }
+
+  // 1. Accuracy base
+  factors.push(input.perfectAccuracy ? '内容 100% 达标' : '部分达标（基础档 Hard）');
+
+  // 2. Independence (hints & peeking)
+  let penalized = false;
+  if (input.hintLevelUsed >= 2) {
+    rating = Math.min(rating, 2) as FsrsRating;
+    factors.push(`使用 ${input.hintLevelUsed} 级提示/完整骨架（封顶 Hard）`);
+    penalized = true;
+  } else if (input.hintLevelUsed === 1) {
+    rating = Math.min(rating, 3) as FsrsRating;
+    factors.push('使用 1 级提示');
+    penalized = true;
+  }
+
+  if (peekCount > 0) {
+    rating = Math.min(rating, 2) as FsrsRating;
+    factors.push(`偷看原文 ${peekCount} 次（封顶 Hard）`);
+    penalized = true;
+  }
+
+  // 3. Fluency / duration check
+  const durationSec =
+    input.durationMs !== undefined && input.durationMs > 0
+      ? Math.max(1, Math.round(input.durationMs / 1000))
+      : null;
+  const { fluentMaxSec, slowMinSec } = estimateFluentSec(input);
+  let isFluent = false;
+
+  if (durationSec !== null) {
+    if (durationSec > slowMinSec) {
+      rating = Math.min(rating, 2) as FsrsRating;
+      factors.push(
+        input.mode === 'speech'
+          ? `用时 ${durationSec}s 超目标 1.5 倍（降档 Hard）`
+          : `用时 ${durationSec}s 提取偏慢（降档 Hard）`,
+      );
+      penalized = true;
+    } else if (durationSec <= fluentMaxSec) {
+      isFluent = true;
+    }
+  }
+
+  // 4. Promotion to Easy (4): 100% accurate + independent + fluent + unassisted under high challenge
+  const challengeTags: string[] = [];
+  if (ctx?.interferenceLevel === 'high') challengeTags.push('跨卡组高干扰');
+  if (ctx?.clearedWorkingMemory) challengeTags.push('清缓存延迟');
+  if (ctx?.usedTimedPressure) challengeTags.push('限时压力');
+
+  if (
+    rating === 3 &&
+    input.perfectAccuracy &&
+    !penalized &&
+    !ctx?.warmedUpWithChunks &&
+    isFluent &&
+    challengeTags.length > 0
+  ) {
+    rating = 4;
+    factors.push('零提示', ...challengeTags, `流畅完成（${durationSec}s）`, '自动晋升 Easy');
+  } else if (!penalized) {
+    factors.push('零提示');
+    if (ctx?.warmedUpWithChunks) {
+      factors.push('经分段热身');
+    }
+    if (durationSec !== null) {
+      factors.push(`用时 ${durationSec}s`);
+    }
+  }
+
+  return {
+    rating,
+    reason: factors.join(' · '),
   };
 }

@@ -179,6 +179,7 @@ export interface SubmitReviewResponse {
   mode: 'exact' | 'cloze' | 'flashcard' | 'semantic_qa' | 'feynman' | 'speech';
   passed: boolean;
   rating: 1 | 2 | 3 | 4 | null;
+  ratingReason?: string;
   judgeResult: unknown;
   schedule: CardScheduleDto;
 }

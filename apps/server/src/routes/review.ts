@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   CardModeSchema,
   SubmitReviewRequestSchema,
+  computeMultiDimAutoRating,
   interleaveQueueByDeck,
   judgeClozeAnswer,
   judgeExactAnswer,
@@ -213,14 +214,21 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
     };
 
     let passed = false;
+    let perfectAccuracy = false;
+    let isSelfRated = false;
     let rawRating: FsrsRating = 1;
     let judgeResult: unknown = null;
+    let itemCount: number | undefined;
+    let targetDurationSec: number | undefined;
 
     if (parsed.mode === 'exact') {
       const content = parseCardContent('exact', JSON.parse(row.card.contentJson)) as ExactContent;
       const input = parsed.userItems ?? parsed.userText ?? '';
       const result = judgeExactAnswer(content.items, input, content.ordered);
       passed = result.passed;
+      perfectAccuracy = result.passed;
+      itemCount = content.items.length;
+      isSelfRated = Boolean(parsed.ratingOverride);
       rawRating = passed ? (parsed.ratingOverride ?? 3) : 1;
       judgeResult = result;
     } else if (parsed.mode === 'cloze') {
@@ -230,11 +238,16 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
         fullTextInput: parsed.fullTextInput,
       });
       passed = result.passed;
+      perfectAccuracy = result.passed;
+      itemCount = result.totalCount;
+      isSelfRated = Boolean(parsed.ratingOverride);
       rawRating = passed ? (parsed.ratingOverride ?? 3) : 1;
       judgeResult = result;
     } else if (parsed.mode === 'flashcard') {
       rawRating = parsed.rating;
       passed = rawRating >= 2;
+      perfectAccuracy = rawRating >= 3;
+      isSelfRated = true;
       judgeResult = { selfRating: rawRating };
     } else if (parsed.mode === 'semantic_qa') {
       const content = parseCardContent(
@@ -300,19 +313,27 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
       judgeResult = semanticResult;
       if (semanticResult.verdict === 'correct') {
         passed = true;
+        perfectAccuracy = true;
+        isSelfRated = Boolean(parsed.ratingOverride);
         rawRating = parsed.ratingOverride ?? 3;
       } else if (semanticResult.verdict === 'partial') {
         passed = true;
+        perfectAccuracy = false;
         rawRating = 2;
       } else {
         passed = false;
+        perfectAccuracy = false;
         rawRating = 1;
       }
     } else if (parsed.mode === 'speech') {
       const content = parseCardContent('speech', JSON.parse(row.card.contentJson)) as SpeechContent;
       const result = judgeSpeechAnswer(content.paragraphs, content.keywords, parsed.userSpeech);
       passed = result.passed;
-      if (result.coverage >= 0.999) {
+      perfectAccuracy = result.coverage >= 0.999;
+      targetDurationSec = content.targetDurationSec ?? 60;
+      itemCount = content.paragraphs.length;
+      if (perfectAccuracy) {
+        isSelfRated = Boolean(parsed.ratingOverride);
         rawRating = parsed.ratingOverride ?? 3;
       } else if (result.passed) {
         rawRating = 2;
@@ -324,13 +345,27 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
       // feynman mode final submission
       rawRating = parsed.rating;
       passed = rawRating >= 2;
+      perfectAccuracy = rawRating >= 3;
+      isSelfRated = true;
       judgeResult = {
         summary: parsed.summary,
         turnCount: parsed.turns.filter((t) => t.role === 'user').length,
       };
     }
 
-    const rating = applyHintRatingCap(rawRating, parsed.hintLevelUsed);
+    const normalizedContext = parsed.context ? normalizeReviewContext(parsed.context) : undefined;
+    const { rating, reason: ratingReason } = computeMultiDimAutoRating({
+      mode: parsed.mode,
+      rawRating,
+      passed,
+      perfectAccuracy,
+      isSelfRated,
+      hintLevelUsed: parsed.hintLevelUsed,
+      durationMs: parsed.durationMs,
+      targetDurationSec,
+      itemCount,
+      context: normalizedContext,
+    });
 
     if (parsed.practiceOnly) {
       const practiceResponse: SubmitReviewResponse = {
@@ -339,6 +374,7 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
         mode: parsed.mode,
         passed,
         rating,
+        ratingReason,
         judgeResult,
         schedule: {
           cardId: currentSchedule.cardId,
@@ -361,7 +397,6 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
     const nowMs = now.getTime();
     const nextSchedule = scheduleCardReview(currentSchedule, rating, now);
     const reviewLogId = randomUUID();
-    const normalizedContext = parsed.context ? normalizeReviewContext(parsed.context) : undefined;
 
     // Update schedule and record review log atomically in one SQLite transaction
     db.transaction((tx) => {
@@ -397,6 +432,7 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
           resultJson: JSON.stringify({
             passed,
             judgeResult,
+            ratingReason,
             ...(normalizedContext ? { context: normalizedContext } : {}),
           }),
           reviewedAt: nowMs,
@@ -411,6 +447,7 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
       mode: parsed.mode,
       passed,
       rating,
+      ratingReason,
       judgeResult,
       schedule: {
         cardId: nextSchedule.cardId,

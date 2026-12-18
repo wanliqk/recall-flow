@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeExactLineDiff,
+  computeMultiDimAutoRating,
   deriveCardMastery,
   formatSpeechDraftText,
   interleaveQueueByDeck,
@@ -297,5 +298,62 @@ describe('speech presentation anchor judge', () => {
     for (let i = 1; i < interleaved.length; i++) {
       expect(interleaved[i]!.deckId).not.toBe(interleaved[i - 1]!.deckId);
     }
+  });
+
+  it('computes transparent multi-dimensional auto-rating across accuracy, hints, peeks, fluency, and interference', () => {
+    // 1. 100% accurate + zero hint + fluent + cross-deck high interference -> promotes to Easy (4)
+    const promoted = computeMultiDimAutoRating({
+      mode: 'speech',
+      rawRating: 3,
+      passed: true,
+      perfectAccuracy: true,
+      hintLevelUsed: 0,
+      durationMs: 48_000,
+      targetDurationSec: 60,
+      context: { queueSource: 'mixed', peekCount: 0, warmedUpWithChunks: false },
+    });
+    expect(promoted.rating).toBe(4);
+    expect(promoted.reason).toContain('晋升 Easy');
+
+    // 2. Slow pace (> 1.5x target duration) -> downgrades to Hard (2)
+    const slow = computeMultiDimAutoRating({
+      mode: 'speech',
+      rawRating: 3,
+      passed: true,
+      perfectAccuracy: true,
+      hintLevelUsed: 0,
+      durationMs: 110_000,
+      targetDurationSec: 60,
+      context: { queueSource: 'mixed', peekCount: 0 },
+    });
+    expect(slow.rating).toBe(2);
+    expect(slow.reason).toContain('降档 Hard');
+
+    // 3. Peeked at original text -> caps to Hard (2)
+    const peeked = computeMultiDimAutoRating({
+      mode: 'exact',
+      rawRating: 3,
+      passed: true,
+      perfectAccuracy: true,
+      hintLevelUsed: 0,
+      durationMs: 15_000,
+      itemCount: 3,
+      context: { queueSource: 'mixed', peekCount: 1 },
+    });
+    expect(peeked.rating).toBe(2);
+    expect(peeked.reason).toContain('偷看原文 1 次');
+
+    // 4. Warmed up with chunks -> stays Good (3), does not auto-promote to Easy
+    const warmed = computeMultiDimAutoRating({
+      mode: 'speech',
+      rawRating: 3,
+      passed: true,
+      perfectAccuracy: true,
+      hintLevelUsed: 0,
+      durationMs: 45_000,
+      targetDurationSec: 60,
+      context: { queueSource: 'mixed', peekCount: 0, warmedUpWithChunks: true },
+    });
+    expect(warmed.rating).toBe(3);
   });
 });

@@ -9,7 +9,7 @@ import {
 } from '@recall-flow/shared';
 import { computed, ref, watch } from 'vue';
 import { ApiClientError } from '@/api/client';
-import { submitReview } from '@/api/decks';
+import { RATING_LABELS, submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
 
@@ -181,6 +181,13 @@ async function onSubmit() {
         style="margin-bottom: 14px"
       />
 
+      <div v-if="result.rating && result.ratingReason" class="rf-rating-reason">
+        <el-tag size="small" :type="result.rating === 4 ? 'primary' : result.rating === 3 ? 'success' : result.rating === 2 ? 'warning' : 'danger'" effect="light">
+          自动评级：{{ RATING_LABELS[result.rating] }}
+        </el-tag>
+        <span>{{ result.ratingReason }}</span>
+      </div>
+
       <div class="rf-cloze-answer">
         <strong>完整原文：</strong>{{ judgeResult.expectedFullText }}
       </div>
@@ -305,5 +312,15 @@ async function onSubmit() {
   margin-top: 16px;
   display: flex;
   justify-content: flex-end;
+}
+
+.rf-rating-reason {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--rf-text-muted);
 }
 </style>
