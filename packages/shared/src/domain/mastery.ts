@@ -1,7 +1,9 @@
 import type { CardMode, FsrsRating } from '../schemas/card.js';
 import type {
+  CardDiagnosticIssue,
   CardMasteryProfile,
   CardScheduleDto,
+  RetentionCurvePoint,
   ReviewContext,
   ReviewInterferenceLevel,
   ReviewQueueSource,
@@ -377,4 +379,117 @@ export function computeMultiDimAutoRating(input: MultiDimRatingInput): MultiDimR
     rating,
     reason: factors.join(' · '),
   };
+}
+
+// FSRS-4.5 power forgetting curve: R(t, S) = (1 + (19/81) * t / S) ^ (-0.5)
+// Guarantees R(S, S) = 0.90 (90% recall probability at t = stability days)
+const FSRS_DECAY = -0.5;
+const FSRS_FACTOR = 19 / 81;
+
+export function predictFsrsRetrievability(stabilityDays: number, elapsedDays: number): number {
+  const t = Math.max(0, elapsedDays);
+  if (t === 0) return 1;
+  const effectiveS = Math.max(0.05, stabilityDays);
+  const r = Math.pow(1 + (FSRS_FACTOR * t) / effectiveS, FSRS_DECAY);
+  return Math.min(1, Math.max(0, Number(r.toFixed(4))));
+}
+
+export const DEFAULT_RETENTION_OFFSETS = [0, 1, 2, 3, 5, 7, 14] as const;
+
+export function buildRetentionCurve(
+  stabilityDays: number,
+  elapsedDaysSinceLastReview: number,
+  dayOffsets: readonly number[] = DEFAULT_RETENTION_OFFSETS,
+): RetentionCurvePoint[] {
+  const baseElapsed = Math.max(0, elapsedDaysSinceLastReview);
+  return dayOffsets.map((dayOffset) => ({
+    dayOffset,
+    retrievability: predictFsrsRetrievability(stabilityDays, baseElapsed + dayOffset),
+  }));
+}
+
+export interface CardDiagnosisInput {
+  schedule: Pick<CardScheduleDto, 'due' | 'state' | 'stability' | 'reps' | 'lapses' | 'lastReview'>;
+  mastery: CardMasteryProfile;
+  logs: MasteryEvidenceLog[];
+  retrievabilityNow: number | null;
+  retrievabilityIn3Days: number | null;
+  nowMs?: number;
+}
+
+export function diagnoseCardMemory(input: CardDiagnosisInput): {
+  recentHardOrAgainStreak: number;
+  issues: CardDiagnosticIssue[];
+} {
+  const ordered = [...input.logs].sort((a, b) => b.reviewedAt - a.reviewedAt);
+  let streak = 0;
+  for (const log of ordered) {
+    if (log.rating <= 2) {
+      streak += 1;
+    } else {
+      break;
+    }
+  }
+
+  const issues: CardDiagnosticIssue[] = [];
+  const { schedule, mastery, retrievabilityIn3Days } = input;
+
+  // 1. Stubborn card: consecutive Again/Hard reviews or repeated lapses while stuck in learning/relearning
+  if (streak >= 2 || (schedule.lapses >= 2 && (schedule.state === 1 || schedule.state === 3))) {
+    issues.push({
+      category: 'stubborn',
+      severity: 'high',
+      title: streak >= 2 ? `连续 ${streak} 次卡壳（Hard / Again）` : `已遗忘 ${schedule.lapses} 次`,
+      detail:
+        schedule.state === 1 || schedule.state === 3
+          ? '仍在短时巩固阶梯未能毕业，建议拆小分段或定向强化薄弱锚点'
+          : '近期回忆阻力较高，建议做一次零提示定向补强',
+      actionLabel: '定向补强',
+      actionType: 'review_card',
+    });
+  }
+
+  // 2. Prompt-dependent or recently lapsed
+  if (mastery.tier === 'prompt_assisted' && issues.length === 0) {
+    issues.push({
+      category: 'prompt_dependent',
+      severity: 'medium',
+      title: mastery.label === '待巩固' ? '最近一次回忆出现遗漏' : '尚依赖提示或偷看原文',
+      detail: mastery.evidenceSummary,
+      actionLabel: '脱稿验证',
+      actionType: 'review_card',
+    });
+  }
+
+  // 3. Context-bound: passed zero-hint in low/medium interference, never tested under cross-deck mixed queue
+  if (mastery.tier === 'low_interference' && schedule.reps >= 2 && !mastery.provenHighInterference) {
+    issues.push({
+      category: 'context_bound',
+      severity: 'info',
+      title: '尚未经过跨卡组高干扰验证',
+      detail: '单条或单卡组内已能脱稿，建议在跨卡组混刷中检验真实迁移能力',
+      actionLabel: '去跨卡组混刷',
+      actionType: 'mixed_queue',
+    });
+  }
+
+  // 4. Short-horizon decay risk (for graduated/reviewed cards dropping below 85% within 3 days)
+  if (
+    schedule.reps > 0 &&
+    retrievabilityIn3Days !== null &&
+    retrievabilityIn3Days < 0.85 &&
+    issues.every((i) => i.category !== 'stubborn')
+  ) {
+    const pct = Math.round(retrievabilityIn3Days * 100);
+    issues.push({
+      category: 'decay_risk',
+      severity: retrievabilityIn3Days < 0.7 ? 'high' : 'medium',
+      title: `3 天内预测保持率将降至 ${pct}%`,
+      detail: `当前记忆稳定性 ${schedule.stability.toFixed(1)} 天，跌破 85% 安全线前建议巩固一次`,
+      actionLabel: '提前巩固',
+      actionType: 'review_card',
+    });
+  }
+
+  return { recentHardOrAgainStreak: streak, issues };
 }

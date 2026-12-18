@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import {
   CardModeSchema,
+  DEFAULT_RETENTION_OFFSETS,
   SubmitReviewRequestSchema,
+  buildRetentionCurve,
   computeMultiDimAutoRating,
+  deriveCardMastery,
+  diagnoseCardMemory,
   interleaveQueueByDeck,
   judgeClozeAnswer,
   judgeExactAnswer,
@@ -10,10 +14,15 @@ import {
   normalizeExactText,
   normalizeReviewContext,
   parseCardContent,
+  predictFsrsRetrievability,
+  type CardDiagnosticItem,
+  type CardMode,
   type ClozeContent,
   type ExactContent,
   type FsrsRating,
   type FsrsState,
+  type MasteryEvidenceLog,
+  type MasteryTier,
   type ReviewContext,
   type ReviewStatsResponse,
   type SemanticJudgeResult,
@@ -44,12 +53,24 @@ export function applyHintRatingCap(rating: FsrsRating, hintLevelUsed: number): F
   return rating;
 }
 
-function extractContextFromResultJson(resultJson: string): ReviewContext | null {
+function extractLogMetaFromResultJson(resultJson: string): {
+  context: ReviewContext | null;
+  ratingReason: string | null;
+  scheduledSec: number | null;
+} {
   try {
-    const parsed = JSON.parse(resultJson) as { context?: ReviewContext };
-    return parsed.context ? normalizeReviewContext(parsed.context) : null;
+    const parsed = JSON.parse(resultJson) as {
+      context?: ReviewContext;
+      ratingReason?: string;
+      scheduledSec?: number;
+    };
+    return {
+      context: parsed.context ? normalizeReviewContext(parsed.context) : null,
+      ratingReason: typeof parsed.ratingReason === 'string' ? parsed.ratingReason : null,
+      scheduledSec: typeof parsed.scheduledSec === 'number' ? parsed.scheduledSec : null,
+    };
   } catch {
-    return null;
+    return { context: null, ratingReason: null, scheduledSec: null };
   }
 }
 
@@ -417,6 +438,8 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
         .where(eq(cardSchedules.cardId, row.card.id))
         .run();
 
+      const scheduledSec = Math.max(1, Math.round((nextSchedule.due - nowMs) / 1000));
+
       tx.insert(reviewLogs)
         .values({
           id: reviewLogId,
@@ -433,6 +456,7 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
             passed,
             judgeResult,
             ratingReason,
+            scheduledSec,
             ...(normalizedContext ? { context: normalizedContext } : {}),
           }),
           reviewedAt: nowMs,
@@ -524,15 +548,189 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
       .limit(20)
       .all();
 
+    // Build actionable memory diagnostics across active cards
+    const activeCardRows = db
+      .select({
+        cardId: cards.id,
+        deckId: decks.id,
+        deckName: decks.name,
+        cardTitle: cards.title,
+        cardPrompt: cards.prompt,
+        mode: cards.mode,
+        due: cardSchedules.due,
+        state: cardSchedules.state,
+        stability: cardSchedules.stability,
+        scheduledDays: cardSchedules.scheduledDays,
+        reps: cardSchedules.reps,
+        lapses: cardSchedules.lapses,
+        lastReview: cardSchedules.lastReview,
+      })
+      .from(cards)
+      .innerJoin(cardSchedules, eq(cardSchedules.cardId, cards.id))
+      .innerJoin(decks, eq(decks.id, cards.deckId))
+      .where(and(eq(cards.suspended, false), eq(decks.archived, false)))
+      .all();
+
+    const activeCardIds = activeCardRows.map((r) => r.cardId);
+    const logsByCard = new Map<string, MasteryEvidenceLog[]>();
+
+    if (activeCardIds.length > 0) {
+      const allCardLogs = db
+        .select({
+          cardId: reviewLogs.cardId,
+          rating: reviewLogs.rating,
+          elapsedDays: reviewLogs.elapsedDays,
+          hintLevelUsed: reviewLogs.hintLevelUsed,
+          durationMs: reviewLogs.durationMs,
+          resultJson: reviewLogs.resultJson,
+          reviewedAt: reviewLogs.reviewedAt,
+        })
+        .from(reviewLogs)
+        .where(inArray(reviewLogs.cardId, activeCardIds))
+        .orderBy(desc(reviewLogs.reviewedAt))
+        .all();
+
+      for (const l of allCardLogs) {
+        const list = logsByCard.get(l.cardId) ?? [];
+        if (list.length < 20) {
+          const meta = extractLogMetaFromResultJson(l.resultJson);
+          list.push({
+            rating: l.rating,
+            elapsedDays: l.elapsedDays,
+            hintLevelUsed: l.hintLevelUsed,
+            durationMs: l.durationMs,
+            reviewedAt: l.reviewedAt,
+            context: meta.context,
+          });
+          logsByCard.set(l.cardId, list);
+        }
+      }
+    }
+
+    const tierCounts: Record<MasteryTier, number> = {
+      untested: 0,
+      prompt_assisted: 0,
+      low_interference: 0,
+      high_interference: 0,
+    };
+
+    const diagnosticCards: CardDiagnosticItem[] = [];
+    const reviewedCurves: Array<Array<{ dayOffset: number; retrievability: number }>> = [];
+
+    for (const r of activeCardRows) {
+      const cardLogs = logsByCard.get(r.cardId) ?? [];
+      const scheduleSnapshot = {
+        due: r.due,
+        state: r.state as FsrsState,
+        stability: r.stability,
+        scheduledDays: r.scheduledDays,
+        reps: r.reps,
+        lapses: r.lapses,
+        lastReview: r.lastReview,
+      };
+      const mastery = deriveCardMastery(scheduleSnapshot, cardLogs);
+      tierCounts[mastery.tier] += 1;
+
+      const hasBeenReviewed = r.reps > 0 && r.lastReview !== null;
+      const elapsedSinceLastReviewDays = hasBeenReviewed
+        ? Math.max(0, (nowMs - r.lastReview!) / (24 * 60 * 60 * 1000))
+        : 0;
+
+      const retrievabilityNow = hasBeenReviewed
+        ? predictFsrsRetrievability(r.stability, elapsedSinceLastReviewDays)
+        : null;
+      const retrievabilityIn3Days = hasBeenReviewed
+        ? predictFsrsRetrievability(r.stability, elapsedSinceLastReviewDays + 3)
+        : null;
+      const retrievabilityIn7Days = hasBeenReviewed
+        ? predictFsrsRetrievability(r.stability, elapsedSinceLastReviewDays + 7)
+        : null;
+      const retentionCurve = hasBeenReviewed
+        ? buildRetentionCurve(r.stability, elapsedSinceLastReviewDays)
+        : [];
+
+      if (hasBeenReviewed && retentionCurve.length > 0) {
+        reviewedCurves.push(retentionCurve);
+      }
+
+      const { recentHardOrAgainStreak, issues } = diagnoseCardMemory({
+        schedule: scheduleSnapshot,
+        mastery,
+        logs: cardLogs,
+        retrievabilityNow,
+        retrievabilityIn3Days,
+        nowMs,
+      });
+
+      diagnosticCards.push({
+        cardId: r.cardId,
+        deckId: r.deckId,
+        deckName: r.deckName,
+        cardTitle: r.cardTitle,
+        cardPrompt: r.cardPrompt,
+        mode: r.mode as CardMode,
+        mastery,
+        schedule: {
+          due: r.due,
+          state: r.state as FsrsState,
+          stability: r.stability,
+          reps: r.reps,
+          lapses: r.lapses,
+          lastReview: r.lastReview,
+        },
+        retrievabilityNow,
+        retrievabilityIn3Days,
+        retrievabilityIn7Days,
+        retentionCurve,
+        recentHardOrAgainStreak,
+        issues,
+      });
+    }
+
+    const severityRank = (item: CardDiagnosticItem) => {
+      if (item.issues.some((i) => i.severity === 'high')) return 0;
+      if (item.issues.some((i) => i.severity === 'medium')) return 1;
+      if (item.issues.some((i) => i.severity === 'info')) return 2;
+      return 3;
+    };
+
+    diagnosticCards.sort((a, b) => {
+      const diff = severityRank(a) - severityRank(b);
+      if (diff !== 0) return diff;
+      return (a.retrievabilityIn3Days ?? 1) - (b.retrievabilityIn3Days ?? 1);
+    });
+
+    const overallCurve =
+      reviewedCurves.length > 0
+        ? DEFAULT_RETENTION_OFFSETS.map((dayOffset, idx) => {
+            const sum = reviewedCurves.reduce((acc, curve) => acc + (curve[idx]?.retrievability ?? 0), 0);
+            return {
+              dayOffset,
+              retrievability: Number((sum / reviewedCurves.length).toFixed(4)),
+            };
+          })
+        : [];
+
     const stats: ReviewStatsResponse = {
       dueCount: Number(dueRow?.count ?? 0),
       reviewedTodayCount: Number(reviewedTodayRow?.count ?? 0),
       totalCardsCount: Number(totalCardsRow?.count ?? 0),
       totalDecksCount: Number(totalDecksRow?.count ?? 0),
-      recentLogs: recentRows.map(({ resultJson, ...rest }) => ({
-        ...rest,
-        context: extractContextFromResultJson(resultJson),
-      })),
+      recentLogs: recentRows.map(({ resultJson, ...rest }) => {
+        const meta = extractLogMetaFromResultJson(resultJson);
+        return {
+          ...rest,
+          context: meta.context,
+          ratingReason: meta.ratingReason,
+          scheduledSec: meta.scheduledSec,
+        };
+      }),
+      diagnostics: {
+        tierCounts,
+        cards: diagnosticCards,
+        overallCurve,
+        reviewedCardCount: reviewedCurves.length,
+      },
     };
 
     return c.json(stats);

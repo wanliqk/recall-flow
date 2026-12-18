@@ -63,7 +63,7 @@ async function handleLogout() {
             class="rf-nav-link"
             :class="{ 'is-active': activeNav === '/history' }"
           >
-            历史统计
+            记忆诊断
           </RouterLink>
         </nav>
 

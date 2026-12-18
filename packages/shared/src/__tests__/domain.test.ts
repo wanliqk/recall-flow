@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildRetentionCurve,
   computeExactLineDiff,
   computeMultiDimAutoRating,
   deriveCardMastery,
+  diagnoseCardMemory,
   formatSpeechDraftText,
   interleaveQueueByDeck,
   judgeClozeAnswer,
@@ -11,6 +13,7 @@ import {
   normalizeExactText,
   parseClozeTemplate,
   parseSpeechDraftText,
+  predictFsrsRetrievability,
   resolveSpeechSections,
   splitTextIntoSemanticClauses,
 } from '../index.js';
@@ -429,5 +432,44 @@ describe('speech presentation anchor judge', () => {
       '60 家门店',
       'RAG',
     ]);
+  });
+
+  it('predicts FSRS-4.5 retrievability accurately and diagnoses stubborn/context-bound cards', () => {
+    // At t = stability, R(S, S) = 0.90
+    expect(predictFsrsRetrievability(10, 0)).toBe(1);
+    expect(predictFsrsRetrievability(10, 10)).toBeCloseTo(0.9, 3);
+    expect(predictFsrsRetrievability(10, 30)).toBeLessThan(0.8);
+
+    const curve = buildRetentionCurve(5, 0, [0, 3, 5, 14]);
+    expect(curve).toHaveLength(4);
+    expect(curve[0]!.retrievability).toBe(1);
+    expect(curve[2]!.retrievability).toBeCloseTo(0.9, 3);
+    expect(curve[3]!.retrievability).toBeLessThan(curve[1]!.retrievability);
+
+    const stubbornSchedule = {
+      due: Date.now() - 1000,
+      state: 1 as const,
+      stability: 0.4,
+      scheduledDays: 0,
+      reps: 3,
+      lapses: 0,
+      lastReview: Date.now() - 60_000,
+    };
+    const stubbornLogs = [
+      { rating: 2, elapsedDays: 0, hintLevelUsed: 0, durationMs: 600_000, reviewedAt: 3000, context: { queueSource: 'single' as const } },
+      { rating: 2, elapsedDays: 0, hintLevelUsed: 0, durationMs: 600_000, reviewedAt: 2000, context: { queueSource: 'single' as const } },
+      { rating: 2, elapsedDays: 0, hintLevelUsed: 0, durationMs: 600_000, reviewedAt: 1000, context: { queueSource: 'single' as const } },
+    ];
+    const mastery = deriveCardMastery(stubbornSchedule, stubbornLogs);
+    const diag = diagnoseCardMemory({
+      schedule: stubbornSchedule,
+      mastery,
+      logs: stubbornLogs,
+      retrievabilityNow: 0.99,
+      retrievabilityIn3Days: 0.6,
+    });
+    expect(diag.recentHardOrAgainStreak).toBe(3);
+    expect(diag.issues.some((i) => i.category === 'stubborn')).toBe(true);
+    expect(diag.issues.some((i) => i.category === 'context_bound')).toBe(true);
   });
 });

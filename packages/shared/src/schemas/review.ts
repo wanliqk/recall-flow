@@ -197,13 +197,67 @@ export interface ReviewLogSummary {
   deckName: string;
   mode: string;
   rating: number;
+  ratingReason?: string | null;
   stateBefore: number;
   stateAfter: number;
   scheduledDays: number;
+  scheduledSec?: number | null;
   hintLevelUsed: number;
   durationMs: number | null;
   context?: ReviewContext | null;
   reviewedAt: number;
+}
+
+export type DiagnosticSeverity = 'high' | 'medium' | 'info';
+export type DiagnosticCategory =
+  | 'stubborn'
+  | 'context_bound'
+  | 'prompt_dependent'
+  | 'decay_risk';
+
+export interface CardDiagnosticIssue {
+  category: DiagnosticCategory;
+  severity: DiagnosticSeverity;
+  title: string;
+  detail: string;
+  actionLabel: string;
+  actionType: 'review_card' | 'mixed_queue';
+}
+
+export interface RetentionCurvePoint {
+  dayOffset: number;
+  retrievability: number;
+}
+
+export interface CardDiagnosticItem {
+  cardId: string;
+  deckId: string;
+  deckName: string;
+  cardTitle: string;
+  cardPrompt: string;
+  mode: 'exact' | 'cloze' | 'flashcard' | 'semantic_qa' | 'feynman' | 'speech';
+  mastery: CardMasteryProfile;
+  schedule: {
+    due: number;
+    state: 0 | 1 | 2 | 3;
+    stability: number;
+    reps: number;
+    lapses: number;
+    lastReview: number | null;
+  };
+  retrievabilityNow: number | null;
+  retrievabilityIn3Days: number | null;
+  retrievabilityIn7Days: number | null;
+  retentionCurve: RetentionCurvePoint[];
+  recentHardOrAgainStreak: number;
+  issues: CardDiagnosticIssue[];
+}
+
+export interface ReviewDiagnosticsSummary {
+  tierCounts: Record<MasteryTier, number>;
+  cards: CardDiagnosticItem[];
+  overallCurve: RetentionCurvePoint[];
+  reviewedCardCount: number;
 }
 
 export interface ReviewStatsResponse {
@@ -212,6 +266,7 @@ export interface ReviewStatsResponse {
   totalCardsCount: number;
   totalDecksCount: number;
   recentLogs: ReviewLogSummary[];
+  diagnostics?: ReviewDiagnosticsSummary;
 }
 
 export interface SpeechLastParagraphStatus {
