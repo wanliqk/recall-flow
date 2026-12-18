@@ -70,9 +70,77 @@ const peekVisible = ref(false);
 const peekCount = ref(0);
 const warmedUpWithChunks = ref(false);
 const weakFocusOnly = ref(false);
+const weakDrillAllCleared = ref(false);
 const paragraphStatusMap = ref<Record<number, ParaStatusEntry>>({});
 const moduleCompletionMap = ref<Record<number, ModuleCompletionEntry>>({});
 const historyWeakCount = ref(0);
+const historyReviewedAt = ref<number | null>(null);
+const historyOriginalWeakCount = ref(0);
+
+const WARMUP_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface SpeechWarmupCache {
+  historyReviewedAt: number | null;
+  paragraphCount: number;
+  paragraphStatusMap: Record<number, ParaStatusEntry>;
+  moduleCompletionMap: Record<number, ModuleCompletionEntry>;
+  warmedUpWithChunks: boolean;
+  updatedAt: number;
+}
+
+function warmupCacheKey(cardId: string): string {
+  return `rf:speech-warmup:${cardId}`;
+}
+
+function readWarmupCache(
+  cardId: string,
+  expectedReviewedAt: number | null,
+  expectedParagraphCount: number,
+): SpeechWarmupCache | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(warmupCacheKey(cardId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SpeechWarmupCache;
+    if (
+      parsed.historyReviewedAt !== expectedReviewedAt ||
+      parsed.paragraphCount !== expectedParagraphCount ||
+      Date.now() - parsed.updatedAt > WARMUP_CACHE_TTL_MS
+    ) {
+      window.localStorage.removeItem(warmupCacheKey(cardId));
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveWarmupCache(cardId: string) {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const payload: SpeechWarmupCache = {
+      historyReviewedAt: historyReviewedAt.value,
+      paragraphCount: paragraphs.value.length,
+      paragraphStatusMap: paragraphStatusMap.value,
+      moduleCompletionMap: moduleCompletionMap.value,
+      warmedUpWithChunks: warmedUpWithChunks.value,
+      updatedAt: Date.now(),
+    };
+    window.localStorage.setItem(warmupCacheKey(cardId), JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or private-mode restrictions
+  }
+}
+
+function clearWarmupCache(cardId: string) {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.removeItem(warmupCacheKey(cardId));
+  } catch {
+    // Ignore
+  }
+}
 
 const userSpeech = ref('');
 const voiceCharCount = ref(0);
@@ -557,7 +625,12 @@ const chunkStructureRows = computed(() =>
   buildStructureRows(chunkRangeStart.value, chunkTargetParagraphs.value.length),
 );
 
-function updateParagraphStatusesFromJudge(startIdx: number, res: SpeechJudgeResult) {
+function updateParagraphStatusesFromJudge(
+  startIdx: number,
+  res: SpeechJudgeResult,
+  options?: { persistCache?: boolean },
+) {
+  const wasInWeakFocus = weakFocusOnly.value;
   const next = { ...paragraphStatusMap.value };
   for (const pr of res.paragraphResults) {
     const absIdx = startIdx + pr.index;
@@ -590,29 +663,61 @@ function updateParagraphStatusesFromJudge(startIdx: number, res: SpeechJudgeResu
   });
   moduleCompletionMap.value = nextModules;
 
-  if (weakFocusOnly.value && weakIndices.value.length === 0) {
+  if (wasInWeakFocus && weakIndices.value.length === 0) {
     weakFocusOnly.value = false;
+    weakDrillAllCleared.value = true;
+  }
+
+  if (options?.persistCache !== false) {
+    saveWarmupCache(props.card.id);
   }
 }
 
 async function loadHistoricalWeakness(cardId: string) {
   try {
     const res = await fetchSpeechWeakness(cardId);
-    if (props.card.id !== cardId || !res.hasHistory) return;
+    if (props.card.id !== cardId) return;
+
+    const reviewedAt = res.hasHistory ? (res.reviewedAt ?? null) : null;
+    historyReviewedAt.value = reviewedAt;
+
     const next: Record<number, ParaStatusEntry> = { ...paragraphStatusMap.value };
-    let weakCount = 0;
-    for (const pr of res.paragraphs) {
-      if (!pr.passed && !next[pr.index]) {
-        next[pr.index] = {
-          status: 'weak',
-          coverage: pr.coverage,
-          fromHistory: true,
-        };
-        weakCount += 1;
+    let originalWeakCount = 0;
+
+    if (res.hasHistory) {
+      for (const pr of res.paragraphs) {
+        if (!pr.passed) {
+          originalWeakCount += 1;
+          if (!next[pr.index]) {
+            next[pr.index] = {
+              status: 'weak',
+              coverage: pr.coverage,
+              fromHistory: true,
+            };
+          }
+        }
       }
     }
+
+    const cached = readWarmupCache(cardId, reviewedAt, paragraphs.value.length);
+    if (cached) {
+      for (const [k, entry] of Object.entries(cached.paragraphStatusMap)) {
+        const idx = Number(k);
+        if (Number.isInteger(idx) && idx >= 0 && idx < paragraphs.value.length && !entry.fromHistory) {
+          next[idx] = entry;
+        }
+      }
+      moduleCompletionMap.value = { ...cached.moduleCompletionMap };
+      if (cached.warmedUpWithChunks) {
+        warmedUpWithChunks.value = true;
+      }
+    }
+
     paragraphStatusMap.value = next;
-    historyWeakCount.value = weakCount;
+    historyOriginalWeakCount.value = originalWeakCount;
+    historyWeakCount.value = Object.values(next).filter(
+      (entry) => entry.status === 'weak' && entry.fromHistory,
+    ).length;
   } catch {
     // Non-critical enhancement; ignore transient fetch failure
   }
@@ -621,6 +726,7 @@ async function loadHistoricalWeakness(cardId: string) {
 function resetChunk() {
   chunkStage.value = 'preview';
   delayedSectionIndex.value = null;
+  weakDrillAllCleared.value = false;
   chunkSpeechText.value = '';
   chunkJudgeResult.value = null;
   peekVisible.value = false;
@@ -632,9 +738,12 @@ function resetState() {
   cueMode.value = 'off';
   chunkIndex.value = 0;
   weakFocusOnly.value = false;
+  weakDrillAllCleared.value = false;
   paragraphStatusMap.value = {};
   moduleCompletionMap.value = {};
   historyWeakCount.value = 0;
+  historyOriginalWeakCount.value = 0;
+  historyReviewedAt.value = null;
   resetChunk();
   userSpeech.value = '';
   voiceCharCount.value = 0;
@@ -762,6 +871,7 @@ function checkChunkSpeech() {
         delayedVerified: true,
       },
     };
+    saveWarmupCache(props.card.id);
   }
 }
 
@@ -856,6 +966,8 @@ function retryFullPractice() {
 function startBlindOfficialExam() {
   cueMode.value = 'off';
   subMode.value = 'full';
+  weakFocusOnly.value = false;
+  weakDrillAllCleared.value = false;
   userSpeech.value = '';
   voiceCharCount.value = 0;
   fullPracticeResult.value = null;
@@ -908,9 +1020,12 @@ async function submitOfficialBlindToServer(text: string) {
     });
     showOnlyMissedInResult.value = false;
     result.value = res;
+    if (res.recorded) {
+      clearWarmupCache(props.card.id);
+    }
     if (res.judgeResult) {
       const speechRes = res.judgeResult as SpeechJudgeResult;
-      updateParagraphStatusesFromJudge(0, speechRes);
+      updateParagraphStatusesFromJudge(0, speechRes, { persistCache: !res.recorded });
       const hasMissed = speechRes.paragraphResults.some(
         (pr) => pr.missedKeywords.length > 0 || !pr.passed,
       );
@@ -985,6 +1100,8 @@ useStudyShortcuts({
         }
         if (weakFocusOnly.value && nextWeakIndex.value !== null) {
           goNextWeakChunk();
+        } else if (weakDrillAllCleared.value) {
+          startBlindOfficialExam();
         } else if (chunkStage.value === 'practice_delayed_section') {
           if (delayedCheckCandidate.value) {
             startDelayedSectionCheck(delayedCheckCandidate.value.sectionIndex);
@@ -1369,9 +1486,11 @@ useStudyShortcuts({
               ? chunkJudgeResult.passed
                 ? `回马枪延迟复测 100% 通过！模块「${activeDelayedSection.title}」经其他模块干扰后依然稳定提取（✓✓）`
                 : `回马枪发现遗忘（覆盖率 ${Math.round(chunkJudgeResult.coverage * 100)}%）：漏讲句已标红为薄弱项，建议补强后再复测`
-              : chunkJudgeResult.passed
-                ? `要点 100% 命中（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}），本阶段通过！`
-                : `要点覆盖 ${Math.round(chunkJudgeResult.coverage * 100)}%（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}）— 分段练习需 100% 命中，请记住漏讲锚点后隐藏参考重讲`
+              : weakDrillAllCleared && chunkJudgeResult.passed
+                ? '全部薄弱段已逐句补强通过！请完成一次整篇脱稿验收以更新历史薄弱记录'
+                : chunkJudgeResult.passed
+                  ? `要点 100% 命中（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}），本阶段通过！`
+                  : `要点覆盖 ${Math.round(chunkJudgeResult.coverage * 100)}%（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}）— 分段练习需 100% 命中，请记住漏讲锚点后隐藏参考重讲`
           "
           :type="chunkJudgeResult.passed ? 'success' : 'warning'"
           show-icon
@@ -1461,6 +1580,20 @@ useStudyShortcuts({
           >
             进入下一薄弱段（第 {{ nextWeakIndex + 1 }} 句）→
           </el-button>
+          <template v-else-if="weakDrillAllCleared">
+            <el-button
+              type="success"
+              size="small"
+              @click="startBlindOfficialExam"
+            >
+              {{
+                practiceOnly
+                  ? '所有薄弱段已攻克！开始整篇脱稿自测 →'
+                  : '所有薄弱段已攻克！开始整篇脱稿正式考核 →'
+              }}
+            </el-button>
+            <el-button size="small" @click="resetChunk">留在这里继续分段练习</el-button>
+          </template>
           <template v-else-if="chunkStage === 'practice_delayed_section'">
             <el-button
               v-if="delayedCheckCandidate"
@@ -1484,7 +1617,11 @@ useStudyShortcuts({
               size="small"
               @click="startBlindOfficialExam"
             >
-              全部模块已巩固！开始整篇脱稿正式考核 →
+              {{
+                practiceOnly
+                  ? '全部模块已巩固！开始整篇脱稿自测 →'
+                  : '全部模块已巩固！开始整篇脱稿正式考核 →'
+              }}
             </el-button>
           </template>
           <template v-else>
@@ -1544,17 +1681,13 @@ useStudyShortcuts({
               size="small"
               @click="startBlindOfficialExam"
             >
-              模块已练熟！进入整篇脱稿正式考核 →
+              {{
+                practiceOnly
+                  ? '模块已练熟！进入整篇脱稿自测 →'
+                  : '模块已练熟！进入整篇脱稿正式考核 →'
+              }}
             </el-button>
           </template>
-          <el-button
-            v-if="weakFocusOnly && nextWeakIndex === null"
-            type="success"
-            size="small"
-            @click="startBlindOfficialExam"
-          >
-            所有薄弱段已攻克！开始整篇脱稿正式考核 →
-          </el-button>
         </div>
       </div>
     </div>
@@ -1692,6 +1825,14 @@ useStudyShortcuts({
           <el-button size="small" type="warning" plain @click="startWeakDrillFromFull">
             只练薄弱段 ({{ weakIndices.length }}) →
           </el-button>
+        </div>
+        <div
+          v-else-if="historyOriginalWeakCount > 0 && weakIndices.length === 0 && !userSpeech.trim()"
+          class="rf-weak-cleared-banner"
+        >
+          <span>
+            上次考核的 {{ historyOriginalWeakCount }} 句薄弱项已完成分段补强，整篇脱稿提交后将同步清除历史薄弱标记
+          </span>
         </div>
 
         <div v-if="cueMode === 'structure'" class="rf-cue-panel">
@@ -2140,6 +2281,21 @@ useStudyShortcuts({
   color: #92400e;
   background: #fffbeb;
   border: 1px solid #fde68a;
+  border-radius: 8px;
+}
+
+.rf-weak-cleared-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: #166534;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
   border-radius: 8px;
 }
 
