@@ -44,6 +44,25 @@ describe('exact recall judge', () => {
     const extraLine = judgeExactAnswer(expected, '封装\n继承\n多态\n抽象', true);
     expect(extraLine.passed).toBe(false);
     expect(extraLine.extraItems).toEqual(['抽象']);
+
+    // Continuous single-line input in exact order passes without requiring manual line breaks
+    const singleLinePass = judgeExactAnswer(expected, '封装 继承 多态', true);
+    expect(singleLinePass.passed).toBe(true);
+    expect(singleLinePass.matchedCount).toBe(3);
+
+    // Continuous single-line input with a typo pinpoints only the mismatched item
+    const singleLineTypo = judgeExactAnswer(
+      ['1xx 信息响应', '2xx 成功响应', '3xx 重定向'],
+      '1xx 信息响应 2xx 错响应 3xx 重定向',
+      true,
+    );
+    expect(singleLineTypo.passed).toBe(false);
+    expect(singleLineTypo.matchedCount).toBe(2);
+    expect(singleLineTypo.itemResults[0]?.matched).toBe(true);
+    expect(singleLineTypo.itemResults[1]?.matched).toBe(false);
+    expect(singleLineTypo.itemResults[2]?.matched).toBe(true);
+    expect(singleLineTypo.itemResults[1]?.diff?.some((t) => t.type === 'missing')).toBe(true);
+    expect(singleLineTypo.itemResults[1]?.diff?.some((t) => t.type === 'extra')).toBe(true);
   });
 
   it('judges unordered exact list regardless of order but enforces exact count & text', () => {

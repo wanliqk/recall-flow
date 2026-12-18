@@ -445,7 +445,11 @@ function diffTokenTitle(type: 'equal' | 'missing' | 'extra'): string {
             v-model="chunkUserText"
             type="textarea"
             :rows="Math.max(3, chunkPracticeTargetItems.length + 1)"
-            placeholder="每行输入一条，支持语音口述后微调再核对"
+            :placeholder="
+              content.ordered
+                ? '可每行输入一条，也可按顺序连写在同一行（支持语音口述后微调再核对）'
+                : '每行输入一条（不限顺序），支持语音口述后微调再核对'
+            "
           />
 
           <div class="rf-input-toolbar">
@@ -637,7 +641,11 @@ function diffTokenTitle(type: 'equal' | 'missing' | 'extra'): string {
         v-model="userText"
         type="textarea"
         :rows="Math.max(4, content.items.length + 1)"
-        placeholder="每行输入一条（忽略空白、开头序号及标点，严格比对文字、数字和条目数）"
+        :placeholder="
+          content.ordered
+            ? '可每行一条，也可按顺序连写在同一行（忽略空白、开头序号及标点，严格比对文字和数字）'
+            : '每行输入一条（不限顺序，忽略空白、开头序号及标点，严格比对文字、数字和条目数）'
+        "
         :disabled="submitting"
       />
 

@@ -411,6 +411,200 @@ export function splitTextIntoSemanticClauses(
   return result;
 }
 
+function judgeContinuousOrdered(
+  expectedItems: string[],
+  expectedNorm: string[],
+  actualItems: string[],
+  actualNorm: string[],
+): ExactJudgeResult | null {
+  const expectedJoined = expectedNorm.join('');
+  const actualJoinedNorm = actualNorm.join('');
+
+  // Fast path: 100% exact continuous match across fewer lines (e.g. single line without line breaks)
+  if (expectedJoined.length > 0 && actualJoinedNorm === expectedJoined) {
+    return {
+      passed: true,
+      matchedCount: expectedItems.length,
+      totalCount: expectedItems.length,
+      ordered: true,
+      itemResults: expectedItems.map((expected, index) => ({
+        index,
+        expected,
+        actual: expected,
+        matched: true,
+      })),
+      extraItems: [],
+    };
+  }
+
+  // Only align partial/imperfect single-line continuous input when it spans beyond item 0
+  if (actualItems.length !== 1 || actualJoinedNorm.length <= (expectedNorm[0]?.length ?? 0)) {
+    return null;
+  }
+
+  const perItemExp = expectedItems.map((item) => toNormalizedUnits(item));
+  const flatExpUnits: IndexedCharUnit[] = [];
+  const itemRanges: Array<{ start: number; end: number }> = [];
+  for (const exp of perItemExp) {
+    const start = flatExpUnits.length;
+    for (const u of exp.units) {
+      flatExpUnits.push(u);
+    }
+    itemRanges.push({ start, end: flatExpUnits.length });
+  }
+
+  const act = toNormalizedUnits(actualItems[0]!);
+  const a = flatExpUnits;
+  const b = act.units;
+  const m = a.length;
+  const n = b.length;
+
+  if (m === 0 || n === 0 || m > 1200 || n > 1200) {
+    return null;
+  }
+
+  const dp: Uint16Array[] = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+  for (let i = m - 1; i >= 0; i--) {
+    const row = dp[i]!;
+    const nextRow = dp[i + 1]!;
+    for (let j = n - 1; j >= 0; j--) {
+      if (a[i]!.norm === b[j]!.norm) {
+        row[j] = (nextRow[j + 1] ?? 0) + 1;
+      } else {
+        const down = nextRow[j] ?? 0;
+        const right = row[j + 1] ?? 0;
+        row[j] = down >= right ? down : right;
+      }
+    }
+  }
+
+  const unitMatched = new Array<boolean>(m).fill(false);
+  const extrasBefore: string[][] = Array.from({ length: m + 1 }, () => []);
+
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i]!.norm === b[j]!.norm) {
+      unitMatched[i] = true;
+      i++;
+      j++;
+    } else if ((dp[i + 1]?.[j] ?? 0) >= (dp[i]?.[j + 1] ?? 0)) {
+      unitMatched[i] = false;
+      i++;
+    } else {
+      extrasBefore[i]!.push(b[j]!.orig);
+      j++;
+    }
+  }
+  while (i < m) {
+    unitMatched[i] = false;
+    i++;
+  }
+  while (j < n) {
+    extrasBefore[m]!.push(b[j]!.orig);
+    j++;
+  }
+
+  const itemResults: ExactItemResult[] = expectedItems.map((expected, itemIdx) => {
+    const exp = perItemExp[itemIdx]!;
+    const range = itemRanges[itemIdx]!;
+    const isLast = itemIdx === expectedItems.length - 1;
+
+    const tokens: ExactDiffToken[] = [];
+    const pushToken = (type: ExactDiffToken['type'], text: string) => {
+      if (!text) return;
+      const last = tokens[tokens.length - 1];
+      if (last && last.type === type) {
+        last.text += text;
+      } else {
+        tokens.push({ type, text });
+      }
+    };
+
+    let matchedUnitsInItem = 0;
+    let hasExtrasInItem = false;
+    let prevAbsUnit = -1;
+
+    for (let s = 0; s < exp.slots.length; s++) {
+      const slot = exp.slots[s]!;
+      if (slot.kind === 'passthrough') {
+        let nextAbsUnit = -1;
+        for (let k = s + 1; k < exp.slots.length; k++) {
+          const nextSlot = exp.slots[k]!;
+          if (nextSlot.kind === 'unit') {
+            nextAbsUnit = range.start + nextSlot.unitIndex;
+            break;
+          }
+        }
+        const inMissingSpan =
+          prevAbsUnit >= 0 &&
+          nextAbsUnit >= 0 &&
+          !unitMatched[prevAbsUnit] &&
+          !unitMatched[nextAbsUnit];
+        pushToken(inMissingSpan ? 'missing' : 'equal', slot.text);
+      } else {
+        const absIdx = range.start + slot.unitIndex;
+        const extras = extrasBefore[absIdx];
+        if (extras && extras.length > 0) {
+          hasExtrasInItem = true;
+          pushToken('extra', extras.join(''));
+        }
+        if (unitMatched[absIdx]) {
+          matchedUnitsInItem += 1;
+          pushToken('equal', a[absIdx]!.orig);
+        } else {
+          pushToken('missing', a[absIdx]!.orig);
+        }
+        prevAbsUnit = absIdx;
+      }
+    }
+
+    if (isLast && extrasBefore[m]!.length > 0) {
+      hasExtrasInItem = true;
+      pushToken('extra', extrasBefore[m]!.join(''));
+    }
+
+    const totalUnitsInItem = range.end - range.start;
+    const matched = totalUnitsInItem > 0 && matchedUnitsInItem === totalUnitsInItem && !hasExtrasInItem;
+
+    if (matched) {
+      return {
+        index: itemIdx,
+        expected,
+        actual: expected,
+        matched: true,
+      };
+    }
+
+    if (matchedUnitsInItem === 0 && !hasExtrasInItem) {
+      return {
+        index: itemIdx,
+        expected,
+        actual: null,
+        matched: false,
+      };
+    }
+
+    return {
+      index: itemIdx,
+      expected,
+      actual: actualItems[0]!,
+      matched: false,
+      diff: tokens,
+    };
+  });
+
+  const matchedCount = itemResults.filter((r) => r.matched).length;
+  return {
+    passed: expectedItems.length > 0 && matchedCount === expectedItems.length,
+    matchedCount,
+    totalCount: expectedItems.length,
+    ordered: true,
+    itemResults,
+    extraItems: [],
+  };
+}
+
 export function judgeExactAnswer(
   expectedItems: string[],
   userInput: string | string[],
@@ -421,6 +615,22 @@ export function judgeExactAnswer(
   const actualNorm = actualItems.map(normalizeExactText);
 
   if (ordered) {
+    if (
+      expectedItems.length > 1 &&
+      actualItems.length > 0 &&
+      actualItems.length < expectedItems.length
+    ) {
+      const continuousResult = judgeContinuousOrdered(
+        expectedItems,
+        expectedNorm,
+        actualItems,
+        actualNorm,
+      );
+      if (continuousResult) {
+        return continuousResult;
+      }
+    }
+
     const itemResults: ExactItemResult[] = expectedItems.map((expected, index) => {
       const actual = actualItems[index] ?? null;
       const matched = actual !== null && expectedNorm[index] === actualNorm[index];
