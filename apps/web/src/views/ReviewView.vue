@@ -264,6 +264,20 @@ onBeforeUnmount(stopCountdownTimer);
             inactive-text="仅练习"
           />
         </div>
+        <el-popover placement="bottom-end" trigger="hover" :width="300">
+          <template #reference>
+            <el-button size="small" text>⌨ 快捷键</el-button>
+          </template>
+          <div class="rf-shortcut-list">
+            <div class="rf-shortcut-row"><kbd>Ctrl + Enter</kbd><span>提交判定 / 核对 / 发送 / 翻面</span></div>
+            <div class="rf-shortcut-row"><kbd>Alt + V</kbd><span>开始 / 停止语音输入</span></div>
+            <div class="rf-shortcut-row"><kbd>Space / Enter</kbd><span>开始练习 / 重背 / 下一句 / 下一题</span></div>
+            <div class="rf-shortcut-row"><kbd>1 / 2 / 3 / 4</kbd><span>闪卡与费曼一键自评</span></div>
+            <div class="rf-shortcut-row"><kbd>R</kbd><span>进入滚雪球累计口述 / 默写</span></div>
+            <div class="rf-shortcut-row"><kbd>← / →</kbd><span>分段预览切换上一句 / 下一句</span></div>
+            <div class="rf-shortcut-row"><kbd>Esc</kbd><span>退出输入框 / 返回当前段预览</span></div>
+          </div>
+        </el-popover>
         <el-button
           v-if="!isSingleCardMode"
           size="small"
@@ -569,5 +583,31 @@ onBeforeUnmount(stopCountdownTimer);
   justify-content: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.rf-shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: #374151;
+}
+
+.rf-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rf-shortcut-row kbd {
+  padding: 2px 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  background: #f3f4f6;
+  border: 1px solid #d1d5db;
+  border-radius: 4px;
+  color: #111827;
+  white-space: nowrap;
 }
 </style>

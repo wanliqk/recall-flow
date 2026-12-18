@@ -11,6 +11,7 @@ import { ApiClientError } from '@/api/client';
 import { submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
+import { useStudyShortcuts } from '@/composables/useStudyShortcuts';
 
 const props = defineProps<{
   card: CardDto;
@@ -68,6 +69,24 @@ async function rate(rating: FsrsRating) {
     submitting.value = false;
   }
 }
+
+useStudyShortcuts({
+  onPrimarySubmit() {
+    if (!revealed.value) {
+      revealed.value = true;
+    }
+  },
+  onPrimaryAction() {
+    if (!revealed.value) {
+      revealed.value = true;
+    }
+  },
+  onRate(r) {
+    if (revealed.value && !submitting.value) {
+      void rate(r);
+    }
+  },
+});
 </script>
 
 <template>
@@ -129,16 +148,16 @@ async function rate(rating: FsrsRating) {
       </div>
       <div class="rf-rating-grid">
         <el-button type="danger" plain :loading="submitting" @click="rate(1)">
-          重来 (Again)
+          1 · 重来 (Again)
         </el-button>
         <el-button type="warning" plain :loading="submitting" @click="rate(2)">
-          困难 (Hard)
+          2 · 困难 (Hard)
         </el-button>
         <el-button type="success" plain :loading="submitting" @click="rate(3)">
-          良好 (Good)
+          3 · 良好 (Good)
         </el-button>
         <el-button type="primary" plain :loading="submitting" @click="rate(4)">
-          简单 (Easy)
+          4 · 简单 (Easy)
         </el-button>
       </div>
     </div>

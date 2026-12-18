@@ -14,6 +14,7 @@ import { ApiClientError } from '@/api/client';
 import { submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
+import { useStudyShortcuts } from '@/composables/useStudyShortcuts';
 
 const props = defineProps<{
   card: CardDto;
@@ -120,6 +121,19 @@ async function commitRating(rating: FsrsRating) {
     saving.value = false;
   }
 }
+
+useStudyShortcuts({
+  onPrimarySubmit() {
+    if (!summary.value && !sending.value) {
+      void onSendTurn(false);
+    }
+  },
+  onRate(r) {
+    if (summary.value && !saving.value) {
+      void commitRating(r);
+    }
+  },
+});
 </script>
 
 <template>
@@ -236,7 +250,7 @@ async function commitRating(rating: FsrsRating) {
           :loading="saving"
           @click="commitRating(1)"
         >
-          重来 (Again)
+          1 · 重来 (Again)
         </el-button>
         <el-button
           type="warning"
@@ -244,7 +258,7 @@ async function commitRating(rating: FsrsRating) {
           :loading="saving"
           @click="commitRating(2)"
         >
-          困难 (Hard)
+          2 · 困难 (Hard)
         </el-button>
         <el-button
           type="success"
@@ -252,7 +266,7 @@ async function commitRating(rating: FsrsRating) {
           :loading="saving"
           @click="commitRating(3)"
         >
-          良好 (Good)
+          3 · 良好 (Good)
         </el-button>
         <el-button
           type="primary"
@@ -260,7 +274,7 @@ async function commitRating(rating: FsrsRating) {
           :loading="saving"
           @click="commitRating(4)"
         >
-          简单 (Easy)
+          4 · 简单 (Easy)
         </el-button>
       </div>
     </div>

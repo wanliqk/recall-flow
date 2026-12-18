@@ -17,6 +17,7 @@ import { ApiClientError } from '@/api/client';
 import { fetchSpeechWeakness, RATING_LABELS, submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
+import { useStudyShortcuts } from '@/composables/useStudyShortcuts';
 
 const props = defineProps<{
   card: CardDto;
@@ -776,6 +777,94 @@ function submitBlindChunkPassedToFsrs() {
   subMode.value = 'full';
   void submitOfficialBlindToServer(chunkSpeechText.value);
 }
+
+useStudyShortcuts({
+  onPrimarySubmit() {
+    if (result.value) {
+      emit('completed', result.value);
+      return;
+    }
+    if (subMode.value === 'chunked') {
+      if (chunkStage.value !== 'preview' && !chunkJudgeResult.value) {
+        checkChunkSpeech();
+      }
+      return;
+    }
+    if (!fullPracticeResult.value && !submitting.value) {
+      if (cueMode.value === 'structure') {
+        runFullTeleprompterPractice();
+      } else {
+        void submitOfficialBlindToServer(userSpeech.value);
+      }
+    }
+  },
+  onPrimaryAction() {
+    if (result.value) {
+      emit('completed', result.value);
+      return;
+    }
+    if (subMode.value === 'chunked') {
+      if (chunkStage.value === 'preview') {
+        startChunkPractice('practice_current');
+        return;
+      }
+      if (chunkJudgeResult.value) {
+        if (!chunkJudgeResult.value.passed) {
+          retryChunkBlind();
+          return;
+        }
+        if (weakFocusOnly.value && nextWeakIndex.value !== null) {
+          goNextWeakChunk();
+        } else if (chunkStage.value === 'practice_delayed_section') {
+          if (delayedCheckCandidate.value) {
+            startDelayedSectionCheck(delayedCheckCandidate.value.sectionIndex);
+          } else if (nextUnmasteredSection.value) {
+            selectSection(nextUnmasteredSection.value.sectionIndex);
+          } else {
+            startBlindOfficialExam();
+          }
+        } else if (hasMultiSections.value && isAtSectionEnd.value && nextSection.value) {
+          selectSection(currentSectionIndex.value + 1);
+        } else if (chunkIndex.value < paragraphs.value.length - 1) {
+          goNextChunk();
+        } else if (isCoveringAllParagraphs.value && cueMode.value === 'off') {
+          submitBlindChunkPassedToFsrs();
+        } else {
+          startBlindOfficialExam();
+        }
+      }
+      return;
+    }
+    if (fullPracticeResult.value) {
+      startBlindOfficialExam();
+    }
+  },
+  onSnowball() {
+    if (result.value || subMode.value !== 'chunked' || weakFocusOnly.value) return;
+    if (!canSnowballCurrentSection.value) return;
+    if (
+      chunkStage.value === 'preview' ||
+      (chunkStage.value === 'practice_current' && chunkJudgeResult.value?.passed)
+    ) {
+      startChunkPractice('practice_cumulative');
+    }
+  },
+  onPrev() {
+    if (!result.value && subMode.value === 'chunked' && chunkStage.value === 'preview') {
+      goPrevChunk();
+    }
+  },
+  onNext() {
+    if (!result.value && subMode.value === 'chunked' && chunkStage.value === 'preview') {
+      goNextChunk();
+    }
+  },
+  onBack() {
+    if (!result.value && subMode.value === 'chunked' && chunkStage.value !== 'preview') {
+      resetChunk();
+    }
+  },
+});
 </script>
 
 <template>

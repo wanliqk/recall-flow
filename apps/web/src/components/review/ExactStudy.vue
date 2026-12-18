@@ -12,6 +12,7 @@ import { ApiClientError } from '@/api/client';
 import { RATING_LABELS, submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
+import { useStudyShortcuts } from '@/composables/useStudyShortcuts';
 
 const props = defineProps<{
   card: CardDto;
@@ -317,6 +318,76 @@ function diffTokenTitle(type: 'equal' | 'missing' | 'extra'): string {
   if (type === 'missing') return '漏掉的字（标准答案中有，你的作答缺失）';
   return '多写或写错的字（标准答案中没有）';
 }
+
+useStudyShortcuts({
+  onPrimarySubmit() {
+    if (result.value) {
+      emit('completed', result.value);
+      return;
+    }
+    if (studyMode.value === 'chunked' && !inRecallStage.value) {
+      if (chunkStage.value !== 'preview' && !chunkJudgeResult.value) {
+        checkChunkPractice();
+      }
+      return;
+    }
+    if (inRecallStage.value && !submitting.value) {
+      onSubmit();
+    }
+  },
+  onPrimaryAction() {
+    if (result.value) {
+      emit('completed', result.value);
+      return;
+    }
+    if (studyMode.value === 'timed' && !inRecallStage.value) {
+      startTimedRecall();
+      return;
+    }
+    if (studyMode.value === 'chunked' && !inRecallStage.value) {
+      if (chunkStage.value === 'preview') {
+        startChunkPractice('practice_current');
+        return;
+      }
+      if (chunkJudgeResult.value) {
+        if (!chunkJudgeResult.value.passed) {
+          retryChunkBlindRecall();
+        } else if (chunkIndex.value < chunks.value.length - 1) {
+          goToNextChunk();
+        } else if (isCoveringAllItems.value) {
+          submitPassedCumulativeToFsrs();
+        } else {
+          enterFullOfficialRecall();
+        }
+      }
+    }
+  },
+  onSnowball() {
+    if (result.value || studyMode.value !== 'chunked' || inRecallStage.value) return;
+    if (chunkIndex.value <= 0) return;
+    if (
+      chunkStage.value === 'preview' ||
+      (chunkStage.value === 'practice_current' && chunkJudgeResult.value?.passed)
+    ) {
+      startChunkPractice('practice_cumulative');
+    }
+  },
+  onPrev() {
+    if (!result.value && studyMode.value === 'chunked' && !inRecallStage.value && chunkStage.value === 'preview') {
+      goToPrevChunk();
+    }
+  },
+  onNext() {
+    if (!result.value && studyMode.value === 'chunked' && !inRecallStage.value && chunkStage.value === 'preview') {
+      goToNextChunk();
+    }
+  },
+  onBack() {
+    if (!result.value && studyMode.value === 'chunked' && !inRecallStage.value && chunkStage.value !== 'preview') {
+      resetChunkPractice();
+    }
+  },
+});
 </script>
 
 <template>

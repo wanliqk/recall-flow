@@ -11,6 +11,7 @@ import { ApiClientError } from '@/api/client';
 import { RATING_LABELS, submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
+import { useStudyShortcuts } from '@/composables/useStudyShortcuts';
 
 const props = defineProps<{
   card: CardDto;
@@ -99,6 +100,21 @@ function verdictMeta(verdict?: string): { label: string; type: 'success' | 'warn
   if (verdict === 'incorrect') return { label: '回答有误 (Incorrect · Again)', type: 'danger' };
   return { label: '暂不可判定 (Unverifiable)', type: 'info' };
 }
+
+useStudyShortcuts({
+  onPrimarySubmit() {
+    if (result.value) {
+      emit('completed', result.value);
+    } else if (!submitting.value) {
+      void onSubmit();
+    }
+  },
+  onPrimaryAction() {
+    if (result.value) {
+      emit('completed', result.value);
+    }
+  },
+});
 </script>
 
 <template>
