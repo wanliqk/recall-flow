@@ -356,6 +356,20 @@ const chunkRangeStart = computed(() => {
     : chunkIndex.value;
 });
 
+const chunkRangeEnd = computed(() => {
+  if (chunkStage.value === 'practice_delayed_section' && activeDelayedSection.value) {
+    return activeDelayedSection.value.endIndex;
+  }
+  return chunkIndex.value;
+});
+
+function isIndexInActiveRange(absIdx: number): boolean {
+  if (chunkStage.value === 'practice_cumulative' || chunkStage.value === 'practice_delayed_section') {
+    return absIdx >= chunkRangeStart.value && absIdx <= chunkRangeEnd.value;
+  }
+  return false;
+}
+
 const chunkTargetParagraphs = computed(() => {
   if (chunkStage.value === 'practice_delayed_section' && activeDelayedSection.value) {
     return paragraphs.value.slice(
@@ -841,7 +855,13 @@ function submitBlindChunkPassedToFsrs() {
               class="rf-para-pill"
               :class="[
                 `is-${getParaStatus(absIdx).status}`,
-                { 'is-active': absIdx === chunkIndex },
+                {
+                  'is-active':
+                    chunkStage !== 'practice_cumulative' &&
+                    chunkStage !== 'practice_delayed_section' &&
+                    absIdx === chunkIndex,
+                  'is-in-range': isIndexInActiveRange(absIdx),
+                },
               ]"
               :title="
                 getParaStatus(absIdx).status === 'mastered'
@@ -881,17 +901,49 @@ function submitBlindChunkPassedToFsrs() {
       </div>
 
       <div class="rf-chunk-head">
-        <span>
+        <span class="rf-chunk-head-main">
           <template v-if="chunkStage === 'practice_delayed_section' && activeDelayedSection">
-            <el-tag size="small" type="warning" effect="dark" style="margin-right: 6px">
+            <el-tag size="small" type="warning" effect="dark">
               回马枪延迟复测
             </el-tag>
             <strong>{{ activeDelayedSection.title }}</strong>
-            · 共 {{ activeDelayedSection.endIndex - activeDelayedSection.startIndex + 1 }} 句（不看原文直接串讲）
+            <span>
+              · 全文第 {{ activeDelayedSection.startIndex + 1 }}–{{ activeDelayedSection.endIndex + 1 }} 句（共 {{ activeDelayedSection.endIndex - activeDelayedSection.startIndex + 1 }} 句，不看原文串讲）
+            </span>
+          </template>
+          <template v-else-if="chunkStage === 'practice_cumulative'">
+            <el-tag size="small" type="success" effect="dark">
+              {{ hasMultiSections ? '模块滚雪球' : '累计滚雪球' }}
+            </el-tag>
+            <strong v-if="hasMultiSections">{{ currentSection.title }}</strong>
+            <span>
+              <template v-if="hasMultiSections">
+                · 第 1–{{ sectionOffset + 1 }} 句（全文第 {{ chunkRangeStart + 1 }}–{{ chunkIndex + 1 }} 句，共 {{ chunkTargetParagraphs.length }} 句串联）
+              </template>
+              <template v-else>
+                第 1–{{ chunkIndex + 1 }} 段（共 {{ chunkTargetParagraphs.length }} 段串联）
+              </template>
+            </span>
+          </template>
+          <template v-else-if="chunkStage === 'practice_current'">
+            <el-tag size="small" type="primary" effect="dark">
+              单句口述
+            </el-tag>
+            <strong v-if="hasMultiSections">{{ currentSection.title }}</strong>
+            <span>
+              <template v-if="hasMultiSections">
+                · 仅口述第 {{ sectionOffset + 1 }} / {{ sectionLength }} 句（全文第 {{ chunkIndex + 1 }} 句）
+              </template>
+              <template v-else>
+                仅口述第 {{ chunkIndex + 1 }} / {{ paragraphs.length }} 段
+              </template>
+            </span>
           </template>
           <template v-else-if="hasMultiSections">
             <strong>{{ currentSection.title }}</strong>
-            · 第 {{ sectionOffset + 1 }} / {{ sectionLength }} 句（全文第 {{ chunkIndex + 1 }}/{{ paragraphs.length }} 句）
+            <span>
+              · 第 {{ sectionOffset + 1 }} / {{ sectionLength }} 句（全文第 {{ chunkIndex + 1 }}/{{ paragraphs.length }} 句）
+            </span>
           </template>
           <template v-else>
             第 {{ chunkIndex + 1 }} / {{ paragraphs.length }} 段
@@ -987,13 +1039,22 @@ function submitBlindChunkPassedToFsrs() {
         <el-input
           v-model="chunkSpeechText"
           type="textarea"
-          :rows="4"
-          placeholder="点击左下角「语音输入」直接开口讲，无需手动换行，说完可微调再核对要点"
+          :rows="chunkStage === 'practice_current' ? 3 : 5"
+          :placeholder="
+            chunkStage === 'practice_delayed_section' && activeDelayedSection
+              ? `回马枪延迟复测：不看原文连续串讲「${activeDelayedSection.title}」全部 ${chunkTargetParagraphs.length} 句（无需手动换行）`
+              : chunkStage === 'practice_cumulative'
+                ? hasMultiSections
+                  ? `模块滚雪球：请按顺序连续口述「${currentSection.title}」第 1–${sectionOffset + 1} 句（全文第 ${chunkRangeStart + 1}–${chunkIndex + 1} 句，共 ${chunkTargetParagraphs.length} 句），无需手动换行`
+                  : `累计滚雪球：请连续口述第 1–${chunkIndex + 1} 段（共 ${chunkTargetParagraphs.length} 段），无需手动换行`
+                : `仅口述当前第 ${chunkIndex + 1} 句：点击左下角「语音输入」直接开口讲，说完可微调再核对要点`
+          "
         />
 
         <div class="rf-input-toolbar">
           <SpeechInputButton @transcript="appendChunkSpeech" />
           <div class="rf-chunk-actions">
+            <el-button size="small" text @click="resetChunk">返回预览</el-button>
             <el-popover
               placement="top"
               trigger="hover"
@@ -1640,6 +1701,21 @@ function submitBlindChunkPassedToFsrs() {
   box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35);
   border-color: #2563eb;
   font-weight: 600;
+}
+
+.rf-para-pill.is-in-range {
+  box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.28);
+  border-color: #16a34a;
+  background: #f0fdf4;
+  color: #15803d;
+  font-weight: 600;
+}
+
+.rf-chunk-head-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .rf-pill-sec {
