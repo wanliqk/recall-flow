@@ -1,11 +1,18 @@
+import { pinyin } from 'pinyin-pro';
 import type { SpeechSection } from '../schemas/card.js';
 import { normalizeExactText } from './exact.js';
+
+export interface SpeechFuzzyMatch {
+  keyword: string;
+  matchType: 'homophone' | 'typo';
+}
 
 export interface SpeechParagraphResult {
   index: number;
   text: string;
   matchedKeywords: string[];
   missedKeywords: string[];
+  fuzzyMatches?: SpeechFuzzyMatch[];
   coverage: number;
   passed: boolean;
 }
@@ -17,6 +24,202 @@ export interface SpeechJudgeResult {
   totalCount: number;
   usedKeywordMode: boolean;
   paragraphResults: SpeechParagraphResult[];
+}
+
+const CJK_CHAR_RE = /^[\u4e00-\u9fff]$/;
+const singleCharPinyinCache = new Map<string, Set<string>>();
+
+function isCjkChar(ch: string): boolean {
+  return CJK_CHAR_RE.test(ch);
+}
+
+function getCharPinyinSet(ch: string): Set<string> {
+  const cached = singleCharPinyinCache.get(ch);
+  if (cached) return cached;
+  const list = pinyin(ch, { toneType: 'none', multiple: true, type: 'array' })
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
+  const set = new Set(list);
+  singleCharPinyinCache.set(ch, set);
+  return set;
+}
+
+function extractDigitSignature(str: string): string {
+  return (str.match(/\d+/g) ?? []).join('#');
+}
+
+/**
+ * Checks whether two strings are within Damerau-Levenshtein distance <= 1
+ * (1 substitution, 1 insertion, 1 deletion, or 1 adjacent transposition),
+ * while strictly requiring all digit sequences to match identically.
+ */
+function isWithinOneEdit(a: string, b: string): boolean {
+  if (a === b) return true;
+  const lenA = a.length;
+  const lenB = b.length;
+  if (Math.abs(lenA - lenB) > 1) return false;
+  if (extractDigitSignature(a) !== extractDigitSignature(b)) return false;
+
+  if (lenA === lenB) {
+    let diffs = 0;
+    for (let i = 0; i < lenA; i++) {
+      if (a[i] !== b[i]) {
+        // Adjacent transposition (e.g. "dokcer" <-> "docker")
+        if (
+          diffs === 0 &&
+          i + 1 < lenA &&
+          a[i] === b[i + 1] &&
+          a[i + 1] === b[i]
+        ) {
+          diffs = 1;
+          i += 1;
+        } else {
+          diffs += 1;
+          if (diffs > 1) return false;
+        }
+      }
+    }
+    return diffs <= 1;
+  }
+
+  // Insertion / deletion (lengths differ by 1)
+  const shorter = lenA < lenB ? a : b;
+  const longer = lenA < lenB ? b : a;
+  let i = 0;
+  let j = 0;
+  let skipped = false;
+  while (i < shorter.length && j < longer.length) {
+    if (shorter[i] === longer[j]) {
+      i += 1;
+      j += 1;
+    } else {
+      if (skipped) return false;
+      skipped = true;
+      j += 1;
+    }
+  }
+  return true;
+}
+
+export interface SpeechAnchorMatchRange {
+  start: number;
+  end: number;
+  matchType: 'exact' | 'homophone' | 'typo';
+}
+
+interface SpokenIndexContext {
+  norm: string;
+  chars: string[];
+  contextPinyins: string[];
+}
+
+function createSpokenContext(normalizedSpoken: string): SpokenIndexContext {
+  const chars = Array.from(normalizedSpoken);
+  const contextPinyins =
+    chars.length > 0
+      ? pinyin(normalizedSpoken, { toneType: 'none', type: 'array' }).map((p) =>
+          p.trim().toLowerCase(),
+        )
+      : [];
+  return { norm: normalizedSpoken, chars, contextPinyins };
+}
+
+function matchAnchorWithContext(
+  spoken: SpokenIndexContext,
+  kwNorm: string,
+): SpeechAnchorMatchRange | null {
+  if (!kwNorm || !spoken.norm) return null;
+
+  // 1. Exact substring match
+  const exactIdx = spoken.norm.indexOf(kwNorm);
+  if (exactIdx !== -1) {
+    return { start: exactIdx, end: exactIdx + kwNorm.length, matchType: 'exact' };
+  }
+
+  const kwChars = Array.from(kwNorm);
+  const kwLen = kwChars.length;
+  const cjkCount = kwChars.filter(isCjkChar).length;
+
+  // 2. Chinese homophone pinyin match (requires >= 2 CJK chars; non-CJK chars & digits MUST match identically)
+  if (cjkCount >= 2 && spoken.chars.length >= kwLen) {
+    const kwContextPinyins = pinyin(kwNorm, { toneType: 'none', type: 'array' }).map((p) =>
+      p.trim().toLowerCase(),
+    );
+    const kwCharPySets = kwChars.map((ch, idx) => {
+      if (!isCjkChar(ch)) return null;
+      const ctxPy = kwContextPinyins[idx];
+      return ctxPy ? new Set([ctxPy]) : getCharPinyinSet(ch);
+    });
+
+    for (let i = 0; i <= spoken.chars.length - kwLen; i++) {
+      let allMatch = true;
+      for (let j = 0; j < kwLen; j++) {
+        const kwCh = kwChars[j]!;
+        const spCh = spoken.chars[i + j]!;
+        if (kwCh === spCh) continue;
+
+        if (!isCjkChar(kwCh) || !isCjkChar(spCh)) {
+          allMatch = false;
+          break;
+        }
+
+        const targetPySet = kwCharPySets[j]!;
+        const spCtxPy = spoken.contextPinyins[i + j];
+        let pyMatched = Boolean(spCtxPy && targetPySet.has(spCtxPy));
+        if (!pyMatched) {
+          const spAllPys = getCharPinyinSet(spCh);
+          for (const targetPy of targetPySet) {
+            if (spAllPys.has(targetPy)) {
+              pyMatched = true;
+              break;
+            }
+          }
+        }
+        if (!pyMatched) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (allMatch) {
+        return { start: i, end: i + kwLen, matchType: 'homophone' };
+      }
+    }
+  }
+
+  // 3. Long-term 1-edit-distance typo tolerance:
+  //    - CJK terms: length >= 4
+  //    - Pure ASCII terms: length >= 6 (strictly excludes short abbreviations like RAG/MCP/TCP/QPS)
+  //    - Digits inside the window MUST match 100% identically
+  const eligibleForTypo = cjkCount > 0 ? kwLen >= 4 : /^[a-z0-9]+$/.test(kwNorm) && kwLen >= 6;
+  if (eligibleForTypo && spoken.chars.length >= kwLen - 1) {
+    // Check same-length first (substitution/transposition), then len-1 (omission), then len+1 (extra char)
+    const candidateLengths = [kwLen, kwLen - 1, kwLen + 1];
+    for (const winLen of candidateLengths) {
+      if (winLen <= 0 || winLen > spoken.chars.length) continue;
+      for (let i = 0; i <= spoken.chars.length - winLen; i++) {
+        const slice = spoken.chars.slice(i, i + winLen).join('');
+        if (isWithinOneEdit(kwNorm, slice)) {
+          return { start: i, end: i + winLen, matchType: 'typo' };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Finds the matched span (in normalized-character coordinates) of a keyword inside normalized spoken text,
+ * using the exact same 3-tier matcher (exact -> homophone -> long-term 1-edit typo).
+ */
+export function findSpeechAnchorMatch(
+  normalizedSpoken: string,
+  keyword: string,
+): SpeechAnchorMatchRange | null {
+  const kwNorm = normalizeExactText(keyword);
+  if (!kwNorm || !normalizedSpoken) return null;
+  const spoken = createSpokenContext(normalizedSpoken);
+  return matchAnchorWithContext(spoken, kwNorm);
 }
 
 function charOverlapCoverage(expected: string, normalizedSpoken: string): number {
@@ -52,6 +255,7 @@ export function judgeSpeechAnswer(
   const passThreshold = options?.passThreshold ?? 0.9;
   const fallbackThreshold = options?.passThreshold ?? 0.75;
   const normalizedSpoken = normalizeExactText(userSpeech);
+  const spokenCtx = createSpokenContext(normalizedSpoken);
   const hasAnyKeywords = paragraphs.some((_, idx) => (keywords[idx] ?? []).length > 0);
 
   let totalAnchors = 0;
@@ -63,11 +267,16 @@ export function judgeSpeechAnswer(
     if (kwList.length > 0) {
       const matchedKeywords: string[] = [];
       const missedKeywords: string[] = [];
+      const fuzzyMatches: SpeechFuzzyMatch[] = [];
 
       for (const kw of kwList) {
         const kwNorm = normalizeExactText(kw);
-        if (kwNorm && normalizedSpoken.includes(kwNorm)) {
+        const match = kwNorm ? matchAnchorWithContext(spokenCtx, kwNorm) : null;
+        if (match) {
           matchedKeywords.push(kw);
+          if (match.matchType !== 'exact') {
+            fuzzyMatches.push({ keyword: kw, matchType: match.matchType });
+          }
         } else {
           missedKeywords.push(kw);
         }
@@ -82,6 +291,7 @@ export function judgeSpeechAnswer(
         text,
         matchedKeywords,
         missedKeywords,
+        ...(fuzzyMatches.length > 0 ? { fuzzyMatches } : {}),
         coverage,
         passed: coverage >= passThreshold,
       };

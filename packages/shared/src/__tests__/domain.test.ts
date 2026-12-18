@@ -356,4 +356,43 @@ describe('speech presentation anchor judge', () => {
     });
     expect(warmed.rating).toBe(3);
   });
+
+  it('tolerates Chinese homophones and long-term 1-edit typos while strictly guarding numbers and short abbreviations', () => {
+    const paragraphs = [
+      '基于 LangGraph 和 MCP 实现商户运营智能体，通过权限校验覆盖 60 家门店并接入 RAG 知识库。',
+    ];
+    const keywords = [
+      ['LangGraph', 'MCP', '商户运营智能体', '权限校验', '60 家门店', 'RAG'],
+    ];
+
+    // Homophones ("权限较验") + 1-edit long terms ("LanGraph", "商户运营智体") -> all pass!
+    const okRes = judgeSpeechAnswer(
+      paragraphs,
+      keywords,
+      '我用 LanGraph 和 MCP 做了商户运营智体，通过权限较验已经覆盖 60 家门店并接入了 RAG 知识库。',
+    );
+    expect(okRes.passed).toBe(true);
+    expect(okRes.matchedCount).toBe(6);
+    const fuzzy = okRes.paragraphResults[0]!.fuzzyMatches ?? [];
+    expect(fuzzy).toEqual(
+      expect.arrayContaining([
+        { keyword: 'LangGraph', matchType: 'typo' },
+        { keyword: '商户运营智能体', matchType: 'typo' },
+        { keyword: '权限校验', matchType: 'homophone' },
+      ]),
+    );
+
+    // Wrong number ("80 家门店") and wrong short abbreviations ("NCP", "CAG") MUST NOT pass!
+    const strictRes = judgeSpeechAnswer(
+      paragraphs,
+      keywords,
+      '我用 LangGraph 和 NCP 做了商户运营智能体，通过权限校验覆盖 80 家门店并接入了 CAG 知识库。',
+    );
+    expect(strictRes.passed).toBe(false);
+    expect(strictRes.paragraphResults[0]!.missedKeywords).toEqual([
+      'MCP',
+      '60 家门店',
+      'RAG',
+    ]);
+  });
 });

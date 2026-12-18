@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  findSpeechAnchorMatch,
   judgeSpeechAnswer,
   normalizeChineseNumerals,
   normalizeExactText,
@@ -8,6 +9,7 @@ import {
   type ReviewContext,
   type SpeechContent,
   type SpeechJudgeResult,
+  type SpeechParagraphResult,
   type SubmitReviewResponse,
 } from '@recall-flow/shared';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
@@ -154,17 +156,31 @@ function buildSpeechHighlight(rawText: string, matchedKeywords: string[]): Highl
   }
 
   const hitMask = new Array<boolean>(rawText.length).fill(false);
-  for (const kwNorm of normKeywords) {
+  for (const kw of matchedKeywords) {
+    const kwNorm = normalizeExactText(kw);
+    if (!kwNorm) continue;
+    let foundExact = false;
     let from = 0;
     while (from < normStr.length) {
       const idx = normStr.indexOf(kwNorm, from);
       if (idx === -1) break;
+      foundExact = true;
       const rawStart = spans[idx]![0];
       const rawEnd = spans[idx + kwNorm.length - 1]![1];
       for (let p = rawStart; p < rawEnd; p++) {
         hitMask[p] = true;
       }
       from = idx + kwNorm.length;
+    }
+    if (!foundExact) {
+      const fuzzy = findSpeechAnchorMatch(normStr, kw);
+      if (fuzzy && fuzzy.end <= spans.length && fuzzy.start < fuzzy.end) {
+        const rawStart = spans[fuzzy.start]![0];
+        const rawEnd = spans[fuzzy.end - 1]![1];
+        for (let p = rawStart; p < rawEnd; p++) {
+          hitMask[p] = true;
+        }
+      }
     }
   }
 
@@ -184,6 +200,12 @@ function buildSpeechHighlight(rawText: string, matchedKeywords: string[]): Highl
 
 function collectMatchedKeywords(res: SpeechJudgeResult): string[] {
   return res.paragraphResults.flatMap((pr) => pr.matchedKeywords);
+}
+
+function formatMatchedKwLabel(pr: SpeechParagraphResult, kw: string): string {
+  const fuzzy = pr.fuzzyMatches?.find((m) => m.keyword === kw);
+  if (!fuzzy) return `✓ ${kw}`;
+  return fuzzy.matchType === 'homophone' ? `✓ ${kw} (同音)` : `✓ ${kw} (容错)`;
 }
 
 const hasSavedCues = computed(() => cues.value.some((row) => row.length > 0));
@@ -1032,7 +1054,7 @@ function submitBlindChunkPassedToFsrs() {
                 size="small"
                 type="success"
               >
-                ✓ {{ kw }}
+                {{ formatMatchedKwLabel(pr, kw) }}
               </el-tag>
               <el-tag
                 v-for="kw in pr.missedKeywords"
@@ -1223,7 +1245,7 @@ function submitBlindChunkPassedToFsrs() {
             <div class="rf-para-result-tags">
               <strong>第 {{ pr.index + 1 }} 段（{{ Math.round(pr.coverage * 100) }}%）：</strong>
               <el-tag v-for="kw in pr.matchedKeywords" :key="`m-${kw}`" size="small" type="success">
-                ✓ {{ kw }}
+                {{ formatMatchedKwLabel(pr, kw) }}
               </el-tag>
               <el-tag v-for="kw in pr.missedKeywords" :key="`x-${kw}`" size="small" type="danger">
                 漏讲：{{ kw }}
