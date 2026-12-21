@@ -4,7 +4,9 @@ import {
   computeExactLineDiff,
   computeMultiDimAutoRating,
   deriveCardMastery,
+  detectNextStuckParagraphIndex,
   diagnoseCardMemory,
+  extractLeadingCueChars,
   formatSpeechDraftText,
   interleaveQueueByDeck,
   judgeClozeAnswer,
@@ -492,5 +494,40 @@ describe('speech presentation anchor judge', () => {
     expect(diag.recentHardOrAgainStreak).toBe(3);
     expect(diag.issues.some((i) => i.category === 'stubborn')).toBe(true);
     expect(diag.issues.some((i) => i.category === 'context_bound')).toBe(true);
+  });
+
+  it('detects the next stuck paragraph sequentially and extracts minimal leading cue chars', () => {
+    const paragraphs = [
+      '面试官您好，我叫赵万里。',
+      '熟悉数据库、接口开发及 Docker 容器化部署。',
+      '独立开发了商户运营智能体平台，覆盖六十家门店。',
+    ];
+    const keywords = [
+      ['面试官', '赵万里'],
+      ['数据库', '接口开发', 'Docker'],
+      ['商户运营智能体', '60 家门店'],
+    ];
+
+    expect(detectNextStuckParagraphIndex(paragraphs, keywords, '面试官您好，我叫赵万里')).toBe(1);
+    expect(
+      detectNextStuckParagraphIndex(paragraphs, keywords, '面试官您好，我叫赵万里。我熟悉数据库'),
+    ).toBe(1);
+    expect(
+      detectNextStuckParagraphIndex(
+        paragraphs,
+        keywords,
+        '面试官您好，我叫赵万里。熟悉数据库、接口开发和 Docker',
+      ),
+    ).toBe(2);
+    expect(
+      detectNextStuckParagraphIndex(
+        paragraphs,
+        keywords,
+        '面试官您好，我叫赵万里。熟悉数据库、接口开发和 Docker。独立开发了商户运营智能体，覆盖 60 家门店。',
+      ),
+    ).toBeNull();
+
+    expect(extractLeadingCueChars('1. 熟悉数据库与接口开发')).toBe('熟悉…');
+    expect(extractLeadingCueChars('“Agent 应用开发”')).toBe('Ag…');
   });
 });

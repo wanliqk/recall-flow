@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import {
+  detectNextStuckParagraphIndex,
+  extractLeadingCueChars,
   findSpeechAnchorMatch,
   judgeSpeechAnswer,
   normalizeChineseNumerals,
@@ -44,7 +46,12 @@ const targetSec = computed(() => content.value.targetDurationSec ?? 60);
 
 type SubMode = 'full' | 'chunked';
 type CueMode = 'off' | 'structure';
-type ChunkStage = 'preview' | 'practice_current' | 'practice_cumulative' | 'practice_delayed_section';
+type ChunkStage =
+  | 'preview'
+  | 'practice_current'
+  | 'practice_cumulative'
+  | 'practice_delayed_section'
+  | 'practice_transition';
 type ParaMastery = 'unpracticed' | 'weak' | 'mastered';
 
 interface ParaStatusEntry {
@@ -153,13 +160,101 @@ const submitting = ref(false);
 const submitError = ref('');
 const result = ref<SubmitReviewResponse | null>(null);
 
-// Non-blocking pacing stopwatch with tab-hidden & inactivity auto-pause
+// Non-blocking pacing stopwatch with tab-hidden, stall wakeup & inactivity auto-pause
+const STALL_NUDGE_SEC = 10;
 const IDLE_PAUSE_MS = 30_000;
+const STALL_SOUND_STORAGE_KEY = 'rf:speech-stall-sound';
 const elapsedSec = ref(0);
 const timerActive = ref(false);
 const autoPausedReason = ref<'hidden' | 'idle' | null>(null);
+const stallSec = ref(0);
+const stallNudgeDismissed = ref(false);
+const stallRevealedLevel = ref<0 | 1 | 2>(0);
+const stalledIndices = ref<number[]>([]);
+const stallSoundEnabled = ref(readStallSoundPref());
 let lastActivityAt = 0;
+let lastChimedActivityAt = 0;
 let stopwatchId: ReturnType<typeof setInterval> | null = null;
+
+// Transition drill (上句尾 -> 下句头 reflex training)
+const transitionQueue = ref<number[]>([]);
+const transitionTotalCount = ref(0);
+const transitionDoneCount = ref(0);
+const transitionReflexSec = ref(0);
+const lastTransitionReflexSec = ref<number | null>(null);
+const postResultTransitionMode = ref(false);
+let transitionTimerId: ReturnType<typeof setInterval> | null = null;
+
+function readStallSoundPref(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return true;
+    const val = window.localStorage.getItem(STALL_SOUND_STORAGE_KEY);
+    return val === null ? true : val === '1';
+  } catch {
+    return true;
+  }
+}
+
+function toggleStallSound() {
+  stallSoundEnabled.value = !stallSoundEnabled.value;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(STALL_SOUND_STORAGE_KEY, stallSoundEnabled.value ? '1' : '0');
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+function playGentleWakeupChime() {
+  if (!stallSoundEnabled.value) return;
+  try {
+    if (typeof window === 'undefined') return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(523.25, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(659.25, ctx.currentTime + 0.14);
+    gain.gain.setValueAtTime(0.001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.045, ctx.currentTime + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.0008, ctx.currentTime + 0.26);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.28);
+    osc.onended = () => {
+      void ctx.close().catch(() => {});
+    };
+  } catch {
+    // Ignore audio context restriction if browser blocks sound
+  }
+}
+
+function stopTransitionTimer() {
+  if (transitionTimerId !== null) {
+    clearInterval(transitionTimerId);
+    transitionTimerId = null;
+  }
+}
+
+function startTransitionTimer() {
+  stopTransitionTimer();
+  transitionReflexSec.value = 0;
+  transitionTimerId = setInterval(() => {
+    transitionReflexSec.value += 1;
+  }, 1000);
+}
+
+function resetStallNudgeState() {
+  stallSec.value = 0;
+  stallNudgeDismissed.value = false;
+  stallRevealedLevel.value = 0;
+}
 
 function stopStopwatch(reason: 'hidden' | 'idle' | null = null) {
   if (stopwatchId !== null) {
@@ -177,15 +272,44 @@ function toggleStopwatch() {
   }
   autoPausedReason.value = null;
   lastActivityAt = Date.now();
+  stallSec.value = 0;
   timerActive.value = true;
   stopwatchId = setInterval(() => {
     if (typeof document !== 'undefined' && document.hidden) {
       stopStopwatch('hidden');
       return;
     }
-    if (lastActivityAt > 0 && Date.now() - lastActivityAt >= IDLE_PAUSE_MS) {
-      stopStopwatch('idle');
-      return;
+    if (lastActivityAt > 0) {
+      const idleMs = Date.now() - lastActivityAt;
+      if (
+        subMode.value === 'full' &&
+        cueMode.value === 'off' &&
+        !result.value &&
+        !fullPracticeResult.value &&
+        userSpeech.value.trim().length > 0
+      ) {
+        const nextStallSec = Math.floor(idleMs / 1000);
+        stallSec.value = nextStallSec;
+        if (
+          nextStallSec >= STALL_NUDGE_SEC &&
+          !stallNudgeDismissed.value &&
+          lastChimedActivityAt !== lastActivityAt
+        ) {
+          const stuck = detectNextStuckParagraphIndex(
+            paragraphs.value,
+            keywords.value,
+            userSpeech.value,
+          );
+          if (stuck !== null) {
+            lastChimedActivityAt = lastActivityAt;
+            playGentleWakeupChime();
+          }
+        }
+      }
+      if (idleMs >= IDLE_PAUSE_MS) {
+        stopStopwatch('idle');
+        return;
+      }
     }
     elapsedSec.value += 1;
   }, 1000);
@@ -202,18 +326,22 @@ function resetStopwatch() {
   elapsedSec.value = 0;
   fullInputStartedAt.value = null;
   lastActivityAt = 0;
+  lastChimedActivityAt = 0;
+  resetStallNudgeState();
 }
 
 function restartFullSpeech() {
   resetStopwatch();
   userSpeech.value = '';
   voiceCharCount.value = 0;
+  stalledIndices.value = [];
   submitError.value = '';
 }
 
 function ensureFullTimerStarted() {
   if (result.value || subMode.value !== 'full') return;
   lastActivityAt = Date.now();
+  resetStallNudgeState();
   if (fullInputStartedAt.value === null) {
     fullInputStartedAt.value = lastActivityAt;
   }
@@ -471,6 +599,161 @@ function formatParagraphLocation(absIdx: number): string {
   return `${sec.title} · 第 ${localNum} 句（全文第 ${absIdx + 1} 句）`;
 }
 
+const activeStuckIndex = computed<number | null>(() => {
+  if (
+    subMode.value !== 'full' ||
+    cueMode.value !== 'off' ||
+    result.value ||
+    fullPracticeResult.value ||
+    !userSpeech.value.trim() ||
+    stallSec.value < STALL_NUDGE_SEC ||
+    stallNudgeDismissed.value
+  ) {
+    return null;
+  }
+  return detectNextStuckParagraphIndex(paragraphs.value, keywords.value, userSpeech.value);
+});
+
+const activeStuckCues = computed<string[]>(() => {
+  if (activeStuckIndex.value === null) return [];
+  const saved = cues.value[activeStuckIndex.value] ?? [];
+  if (saved.length > 0) return saved;
+  const secTitle = hasMultiSections.value ? sectionTitleForIndex(activeStuckIndex.value) : '';
+  const kwCount = (keywords.value[activeStuckIndex.value] ?? []).length;
+  return [
+    secTitle ? `${secTitle}板块要点` : `第 ${activeStuckIndex.value + 1} 句核心要点`,
+    ...(kwCount > 0 ? [`含 ${kwCount} 个必讲锚点`] : []),
+  ];
+});
+
+const activeStuckLeadingChars = computed<string>(() => {
+  if (activeStuckIndex.value === null) return '';
+  return extractLeadingCueChars(paragraphs.value[activeStuckIndex.value] ?? '', 2);
+});
+
+function revealStallNudge(level: 1 | 2) {
+  const idx = activeStuckIndex.value;
+  if (idx === null) return;
+  stallRevealedLevel.value = Math.max(stallRevealedLevel.value, level) as 0 | 1 | 2;
+  hintLevelUsed.value = Math.max(hintLevelUsed.value, level);
+  if (!stalledIndices.value.includes(idx)) {
+    stalledIndices.value = [...stalledIndices.value, idx].sort((a, b) => a - b);
+  }
+  focusFirstStudyInput(studyRoot.value);
+}
+
+function dismissStallNudge() {
+  stallNudgeDismissed.value = true;
+  focusFirstStudyInput(studyRoot.value);
+}
+
+// Transition drill targets: prioritize weak + stalled indices (>= 1), else module boundaries / all transitions
+const faultTransitionTargets = computed<number[]>(() => {
+  const set = new Set<number>();
+  for (const idx of weakIndices.value) {
+    if (idx >= 1) set.add(idx);
+  }
+  for (const idx of stalledIndices.value) {
+    if (idx >= 1) set.add(idx);
+  }
+  return Array.from(set).sort((a, b) => a - b);
+});
+
+const officialTransitionTargets = computed<number[]>(() => {
+  const set = new Set<number>();
+  for (const m of officialResultMissed.value) {
+    if (m.index >= 1) set.add(m.index);
+  }
+  for (const idx of stalledIndices.value) {
+    if (idx >= 1) set.add(idx);
+  }
+  return Array.from(set).sort((a, b) => a - b);
+});
+
+const fallbackTransitionTargets = computed<number[]>(() => {
+  if (paragraphs.value.length < 2) return [];
+  if (hasMultiSections.value) {
+    const boundaries = resolvedSections.value
+      .slice(1)
+      .map((s) => s.startIndex)
+      .filter((idx) => idx >= 1 && idx < paragraphs.value.length);
+    if (boundaries.length > 0) return boundaries;
+  }
+  return paragraphs.value.slice(1).map((_, i) => i + 1);
+});
+
+const defaultTransitionTargets = computed<number[]>(() =>
+  faultTransitionTargets.value.length > 0
+    ? faultTransitionTargets.value
+    : fallbackTransitionTargets.value,
+);
+
+const transitionPrevSentenceParts = computed<{ head: string; tail: string }>(() => {
+  const prevIdx = chunkIndex.value - 1;
+  if (prevIdx < 0) return { head: '', tail: '' };
+  const text = (paragraphs.value[prevIdx] ?? '').trim();
+  if (!text) return { head: '', tail: '' };
+  // Highlight the final clause (or last ~12 chars) as the cue that triggers the next sentence
+  const punctMatches = [...text.matchAll(/[，,、；;。！？!?]/g)];
+  const splitMatch = punctMatches.reverse().find((m) => (m.index ?? 0) < text.length - 4);
+  if (splitMatch && splitMatch.index !== undefined) {
+    const cut = splitMatch.index + 1;
+    return { head: text.slice(0, cut), tail: text.slice(cut) };
+  }
+  const chars = Array.from(text);
+  if (chars.length <= 12) return { head: '', tail: text };
+  return {
+    head: chars.slice(0, chars.length - 10).join(''),
+    tail: chars.slice(chars.length - 10).join(''),
+  };
+});
+
+function loadTransitionTarget(targetIdx: number) {
+  chunkIndex.value = targetIdx;
+  chunkStage.value = 'practice_transition';
+  delayedSectionIndex.value = null;
+  chunkSpeechText.value = '';
+  chunkJudgeResult.value = null;
+  peekVisible.value = false;
+  lastTransitionReflexSec.value = null;
+  startTransitionTimer();
+}
+
+function startTransitionDrill(
+  explicitTargets?: number[],
+  options?: { fromOfficialResult?: boolean },
+) {
+  const raw = explicitTargets ?? defaultTransitionTargets.value;
+  const targets = Array.from(
+    new Set(raw.filter((idx) => idx >= 1 && idx < paragraphs.value.length)),
+  ).sort((a, b) => a - b);
+  if (targets.length === 0) return;
+
+  warmedUpWithChunks.value = true;
+  weakFocusOnly.value = false;
+  weakDrillAllCleared.value = false;
+  fullPracticeResult.value = null;
+  postResultTransitionMode.value = Boolean(options?.fromOfficialResult);
+  transitionQueue.value = targets;
+  transitionTotalCount.value = targets.length;
+  transitionDoneCount.value = 0;
+  loadTransitionTarget(targets[0]!);
+  subMode.value = 'chunked';
+}
+
+function goNextTransitionTarget() {
+  if (transitionQueue.value.length > 0) {
+    loadTransitionTarget(transitionQueue.value[0]!);
+  }
+}
+
+function exitPostResultTransitionDrill() {
+  stopTransitionTimer();
+  postResultTransitionMode.value = false;
+  subMode.value = 'full';
+  resetChunk();
+}
+
 const judgeResult = computed(
   () => (result.value?.judgeResult as SpeechJudgeResult | undefined) ?? null,
 );
@@ -724,9 +1007,14 @@ async function loadHistoricalWeakness(cardId: string) {
 }
 
 function resetChunk() {
+  stopTransitionTimer();
   chunkStage.value = 'preview';
   delayedSectionIndex.value = null;
   weakDrillAllCleared.value = false;
+  transitionQueue.value = [];
+  transitionTotalCount.value = 0;
+  transitionDoneCount.value = 0;
+  lastTransitionReflexSec.value = null;
   chunkSpeechText.value = '';
   chunkJudgeResult.value = null;
   peekVisible.value = false;
@@ -734,11 +1022,14 @@ function resetChunk() {
 
 function resetState() {
   resetStopwatch();
+  stopTransitionTimer();
   subMode.value = 'full';
   cueMode.value = 'off';
   chunkIndex.value = 0;
   weakFocusOnly.value = false;
   weakDrillAllCleared.value = false;
+  postResultTransitionMode.value = false;
+  stalledIndices.value = [];
   paragraphStatusMap.value = {};
   moduleCompletionMap.value = {};
   historyWeakCount.value = 0;
@@ -770,6 +1061,7 @@ watch(
 watch(userSpeech, (next, prev) => {
   if (!next.trim()) {
     voiceCharCount.value = 0;
+    resetStallNudgeState();
     return;
   }
   if (next !== prev) {
@@ -780,11 +1072,14 @@ watch(userSpeech, (next, prev) => {
 watch(subMode, (mode) => {
   if (mode === 'chunked') {
     stopStopwatch();
-    resetChunk();
+    if (chunkStage.value !== 'practice_transition') {
+      resetChunk();
+    }
     fullPracticeResult.value = null;
     showOnlyMissedInResult.value = false;
   } else {
     weakFocusOnly.value = false;
+    postResultTransitionMode.value = false;
     resetChunk();
     fullPracticeResult.value = null;
     showOnlyMissedInResult.value = false;
@@ -807,6 +1102,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopStopwatch();
+  stopTransitionTimer();
   if (typeof document !== 'undefined') {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
   }
@@ -848,7 +1144,11 @@ function onPeekShow() {
 }
 
 function checkChunkSpeech() {
-  // Chunk snowball & delayed module check require 100% anchor coverage before advancing
+  // Chunk snowball, delayed module check, and transition drill require 100% anchor coverage before advancing
+  if (chunkStage.value === 'practice_transition') {
+    stopTransitionTimer();
+    lastTransitionReflexSec.value = Math.max(1, transitionReflexSec.value);
+  }
   const res = judgeSpeechAnswer(
     chunkTargetParagraphs.value,
     chunkTargetKeywords.value,
@@ -857,7 +1157,14 @@ function checkChunkSpeech() {
   );
   chunkJudgeResult.value = res;
   const startIdx = chunkRangeStart.value;
-  updateParagraphStatusesFromJudge(startIdx, res);
+  updateParagraphStatusesFromJudge(startIdx, res, { persistCache: !postResultTransitionMode.value });
+
+  if (chunkStage.value === 'practice_transition' && res.passed) {
+    const doneIdx = chunkIndex.value;
+    transitionQueue.value = transitionQueue.value.filter((idx) => idx !== doneIdx);
+    transitionDoneCount.value += 1;
+    stalledIndices.value = stalledIndices.value.filter((idx) => idx !== doneIdx);
+  }
 
   if (
     chunkStage.value === 'practice_delayed_section' &&
@@ -878,6 +1185,10 @@ function checkChunkSpeech() {
 function retryChunkBlind() {
   chunkSpeechText.value = '';
   chunkJudgeResult.value = null;
+  if (chunkStage.value === 'practice_transition') {
+    lastTransitionReflexSec.value = null;
+    startTransitionTimer();
+  }
 }
 
 function jumpToChunk(index: number) {
@@ -1048,10 +1359,18 @@ function submitBlindChunkPassedToFsrs() {
 }
 
 watch(
-  [() => props.card.id, subMode, chunkStage, chunkJudgeResult, fullPracticeResult, result],
+  [
+    () => props.card.id,
+    subMode,
+    chunkStage,
+    chunkJudgeResult,
+    fullPracticeResult,
+    result,
+    postResultTransitionMode,
+  ],
   () => {
     const inActiveInput =
-      !result.value &&
+      (!result.value || postResultTransitionMode.value) &&
       ((subMode.value === 'chunked' && chunkStage.value !== 'preview' && !chunkJudgeResult.value) ||
         (subMode.value === 'full' && !fullPracticeResult.value));
     if (inActiveInput) {
@@ -1065,7 +1384,7 @@ watch(
 
 useStudyShortcuts({
   onPrimarySubmit() {
-    if (result.value) {
+    if (result.value && !postResultTransitionMode.value) {
       emit('completed', result.value);
       return;
     }
@@ -1084,7 +1403,7 @@ useStudyShortcuts({
     }
   },
   onPrimaryAction() {
-    if (result.value) {
+    if (result.value && !postResultTransitionMode.value) {
       emit('completed', result.value);
       return;
     }
@@ -1096,6 +1415,16 @@ useStudyShortcuts({
       if (chunkJudgeResult.value) {
         if (!chunkJudgeResult.value.passed) {
           retryChunkBlind();
+          return;
+        }
+        if (chunkStage.value === 'practice_transition') {
+          if (transitionQueue.value.length > 0) {
+            goNextTransitionTarget();
+          } else if (postResultTransitionMode.value && result.value) {
+            emit('completed', result.value);
+          } else {
+            startBlindOfficialExam();
+          }
           return;
         }
         if (weakFocusOnly.value && nextWeakIndex.value !== null) {
@@ -1147,6 +1476,10 @@ useStudyShortcuts({
     }
   },
   onBack() {
+    if (postResultTransitionMode.value) {
+      exitPostResultTransitionDrill();
+      return;
+    }
     if (!result.value && subMode.value === 'chunked' && chunkStage.value !== 'preview') {
       resetChunk();
     }
@@ -1203,10 +1536,20 @@ useStudyShortcuts({
       </div>
     </div>
 
-    <!-- Chunked snowball speech practice -->
-    <div v-if="subMode === 'chunked' && !result" class="rf-chunk-box">
+    <!-- Chunked snowball / transition speech practice -->
+    <div v-if="subMode === 'chunked' && (!result || postResultTransitionMode)" class="rf-chunk-box">
+      <div v-if="postResultTransitionMode && result" class="rf-post-result-strip">
+        <span>本次正式考核已记录，当前「衔接闪练」仅做断点焊牢，不影响排期</span>
+        <div class="rf-post-result-strip-actions">
+          <el-button size="small" text @click="exitPostResultTransitionDrill">返回结果</el-button>
+          <el-button size="small" type="primary" @click="emit('completed', result)">
+            {{ isSingleCard ? '完成本次复习' : '下一题' }}
+          </el-button>
+        </div>
+      </div>
+
       <!-- Module & Paragraph Mastery Map -->
-      <div class="rf-mastery-map">
+      <div v-if="!postResultTransitionMode" class="rf-mastery-map">
         <div v-if="hasMultiSections" class="rf-section-tabs">
           <button
             v-for="sec in sectionSummaries"
@@ -1284,6 +1627,22 @@ useStudyShortcuts({
           <div class="rf-map-right">
             <span class="rf-mastery-stat">已掌握 {{ masteredCount }}/{{ paragraphs.length }}</span>
             <el-button
+              v-if="defaultTransitionTargets.length > 0 && chunkStage !== 'practice_transition'"
+              size="small"
+              type="primary"
+              plain
+              title="专治背完一段想不起下一段：只看上一句结尾，快速接出下一句"
+              @click="startTransitionDrill()"
+            >
+              {{
+                faultTransitionTargets.length > 0
+                  ? `衔接闪练 (${faultTransitionTargets.length})`
+                  : hasMultiSections
+                    ? '模块衔接闪练'
+                    : '衔接闪练'
+              }}
+            </el-button>
+            <el-button
               v-if="weakIndices.length > 0"
               size="small"
               :type="weakFocusOnly ? 'danger' : 'warning'"
@@ -1298,7 +1657,16 @@ useStudyShortcuts({
 
       <div class="rf-chunk-head">
         <span class="rf-chunk-head-main">
-          <template v-if="chunkStage === 'practice_delayed_section' && activeDelayedSection">
+          <template v-if="chunkStage === 'practice_transition'">
+            <el-tag size="small" type="warning" effect="dark">
+              衔接闪练
+            </el-tag>
+            <strong>第 {{ chunkIndex }} 句 → 紧接第 {{ chunkIndex + 1 }} 句</strong>
+            <span>
+              （{{ formatParagraphLocation(chunkIndex) }} · 进度 {{ Math.min(transitionDoneCount + (chunkJudgeResult?.passed ? 0 : 1), transitionTotalCount) }}/{{ transitionTotalCount }}）
+            </span>
+          </template>
+          <template v-else-if="chunkStage === 'practice_delayed_section' && activeDelayedSection">
             <el-tag size="small" type="warning" effect="dark">
               回马枪延迟复测
             </el-tag>
@@ -1346,11 +1714,22 @@ useStudyShortcuts({
           </template>
         </span>
         <span class="rf-chunk-note">
-          {{
-            cueMode === 'structure'
-              ? '结构提词练习中，全篇熟透后关闭提词器脱稿提交 FSRS'
-              : '脱稿练习：允许自然换词，讲全核心锚点即可'
-          }}
+          <template v-if="chunkStage === 'practice_transition' && !chunkJudgeResult">
+            <el-tag
+              size="small"
+              :type="transitionReflexSec > 6 ? 'warning' : 'info'"
+              effect="plain"
+            >
+              接茬反应 {{ transitionReflexSec }}s（目标 ≤ 5s 开口）
+            </el-tag>
+          </template>
+          <template v-else>
+            {{
+              cueMode === 'structure'
+                ? '结构提词练习中，全篇熟透后关闭提词器脱稿提交 FSRS'
+                : '脱稿练习：允许自然换词，讲全核心锚点即可'
+            }}
+          </template>
         </span>
       </div>
 
@@ -1409,6 +1788,19 @@ useStudyShortcuts({
       </template>
 
       <template v-else-if="!chunkJudgeResult">
+        <div v-if="chunkStage === 'practice_transition'" class="rf-transition-trigger">
+          <div class="rf-transition-trigger-label">
+            上一句（第 {{ chunkIndex }} 句）说完后，立刻凭直觉接出下一句：
+          </div>
+          <div class="rf-transition-prev-text">
+            <span>{{ transitionPrevSentenceParts.head }}</span>
+            <strong class="rf-transition-tail">{{ transitionPrevSentenceParts.tail }}</strong>
+          </div>
+          <div class="rf-transition-arrow">
+            ↓ 紧接说出「{{ formatParagraphLocation(chunkIndex) }}」
+          </div>
+        </div>
+
         <div v-if="cueMode === 'structure'" class="rf-cue-panel">
           <div class="rf-cue-head">
             <span>抽象结构提词（仅提示逻辑维度，不剧透评分锚点）</span>
@@ -1435,22 +1827,30 @@ useStudyShortcuts({
         <el-input
           v-model="chunkSpeechText"
           type="textarea"
-          :rows="chunkStage === 'practice_current' ? 3 : 5"
+          :rows="chunkStage === 'practice_current' || chunkStage === 'practice_transition' ? 3 : 5"
           :placeholder="
-            chunkStage === 'practice_delayed_section' && activeDelayedSection
-              ? `回马枪延迟复测：不看原文连续串讲「${activeDelayedSection.title}」全部 ${chunkTargetParagraphs.length} 句（无需手动换行）`
-              : chunkStage === 'practice_cumulative'
-                ? hasMultiSections
-                  ? `模块滚雪球：请按顺序连续口述「${currentSection.title}」第 1–${sectionOffset + 1} 句（全文第 ${chunkRangeStart + 1}–${chunkIndex + 1} 句，共 ${chunkTargetParagraphs.length} 句），无需手动换行`
-                  : `累计滚雪球：请连续口述第 1–${chunkIndex + 1} 段（共 ${chunkTargetParagraphs.length} 段），无需手动换行`
-                : `仅口述当前第 ${chunkIndex + 1} 句：点击左下角「语音输入」直接开口讲，说完可微调再核对要点`
+            chunkStage === 'practice_transition'
+              ? `顺着上一句结尾，直接接出第 ${chunkIndex + 1} 句（Alt+V 语音输入，Ctrl+Enter 核对）`
+              : chunkStage === 'practice_delayed_section' && activeDelayedSection
+                ? `回马枪延迟复测：不看原文连续串讲「${activeDelayedSection.title}」全部 ${chunkTargetParagraphs.length} 句（无需手动换行）`
+                : chunkStage === 'practice_cumulative'
+                  ? hasMultiSections
+                    ? `模块滚雪球：请按顺序连续口述「${currentSection.title}」第 1–${sectionOffset + 1} 句（全文第 ${chunkRangeStart + 1}–${chunkIndex + 1} 句，共 ${chunkTargetParagraphs.length} 句），无需手动换行`
+                    : `累计滚雪球：请连续口述第 1–${chunkIndex + 1} 段（共 ${chunkTargetParagraphs.length} 段），无需手动换行`
+                  : `仅口述当前第 ${chunkIndex + 1} 句：点击左下角「语音输入」直接开口讲，说完可微调再核对要点`
           "
         />
 
         <div class="rf-input-toolbar">
           <SpeechInputButton @transcript="appendChunkSpeech" />
           <div class="rf-chunk-actions">
-            <el-button size="small" text @click="resetChunk">返回预览</el-button>
+            <el-button
+              size="small"
+              text
+              @click="postResultTransitionMode ? exitPostResultTransitionDrill() : resetChunk()"
+            >
+              {{ postResultTransitionMode ? '返回结果' : '返回预览' }}
+            </el-button>
             <el-popover
               placement="top"
               trigger="hover"
@@ -1482,15 +1882,21 @@ useStudyShortcuts({
       <div v-else class="rf-chunk-feedback">
         <el-alert
           :title="
-            chunkStage === 'practice_delayed_section' && activeDelayedSection
+            chunkStage === 'practice_transition'
               ? chunkJudgeResult.passed
-                ? `回马枪延迟复测 100% 通过！模块「${activeDelayedSection.title}」经其他模块干扰后依然稳定提取（✓✓）`
-                : `回马枪发现遗忘（覆盖率 ${Math.round(chunkJudgeResult.coverage * 100)}%）：漏讲句已标红为薄弱项，建议补强后再复测`
-              : weakDrillAllCleared && chunkJudgeResult.passed
-                ? '全部薄弱段已逐句补强通过！请完成一次整篇脱稿验收以更新历史薄弱记录'
-                : chunkJudgeResult.passed
-                  ? `要点 100% 命中（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}），本阶段通过！`
-                  : `要点覆盖 ${Math.round(chunkJudgeResult.coverage * 100)}%（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}）— 分段练习需 100% 命中，请记住漏讲锚点后隐藏参考重讲`
+                ? lastTransitionReflexSec !== null && lastTransitionReflexSec <= 6
+                  ? `衔接顺畅通过！用时 ${lastTransitionReflexSec} 秒，已焊牢「第 ${chunkIndex} 句 → 第 ${chunkIndex + 1} 句」`
+                  : `衔接通过（用时 ${lastTransitionReflexSec ?? 1} 秒）— 建议再顺一遍把反应压到 5 秒内`
+                : `衔接遗漏（覆盖率 ${Math.round(chunkJudgeResult.coverage * 100)}%）— 记住上一句结尾与本句开头，立刻再接一次`
+              : chunkStage === 'practice_delayed_section' && activeDelayedSection
+                ? chunkJudgeResult.passed
+                  ? `回马枪延迟复测 100% 通过！模块「${activeDelayedSection.title}」经其他模块干扰后依然稳定提取（✓✓）`
+                  : `回马枪发现遗忘（覆盖率 ${Math.round(chunkJudgeResult.coverage * 100)}%）：漏讲句已标红为薄弱项，建议补强后再复测`
+                : weakDrillAllCleared && chunkJudgeResult.passed
+                  ? '全部薄弱段已逐句补强通过！请完成一次整篇脱稿验收以更新历史薄弱记录'
+                  : chunkJudgeResult.passed
+                    ? `要点 100% 命中（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}），本阶段通过！`
+                    : `要点覆盖 ${Math.round(chunkJudgeResult.coverage * 100)}%（${chunkJudgeResult.matchedCount}/${chunkJudgeResult.totalCount}）— 分段练习需 100% 命中，请记住漏讲锚点后隐藏参考重讲`
           "
           :type="chunkJudgeResult.passed ? 'success' : 'warning'"
           show-icon
@@ -1558,7 +1964,7 @@ useStudyShortcuts({
 
         <div v-if="!chunkJudgeResult.passed" class="rf-chunk-next-bar">
           <el-button type="primary" size="small" @click="retryChunkBlind">
-            隐藏参考，清空重新口述
+            {{ chunkStage === 'practice_transition' ? '隐藏参考，再接一次' : '隐藏参考，清空重新口述' }}
           </el-button>
           <el-button
             v-if="chunkStage === 'practice_delayed_section' && weakIndices.length > 0"
@@ -1569,11 +1975,51 @@ useStudyShortcuts({
           >
             去逐句强化薄弱项
           </el-button>
+          <el-button
+            v-else-if="postResultTransitionMode"
+            size="small"
+            @click="exitPostResultTransitionDrill"
+          >
+            返回结果
+          </el-button>
           <el-button v-else size="small" @click="resetChunk">回到本段原文</el-button>
         </div>
         <div v-else class="rf-chunk-next-bar">
+          <template v-if="chunkStage === 'practice_transition'">
+            <el-button
+              v-if="transitionQueue.length > 0"
+              type="primary"
+              size="small"
+              @click="goNextTransitionTarget"
+            >
+              下一处衔接（第 {{ transitionQueue[0] }} → {{ transitionQueue[0]! + 1 }} 句）→
+            </el-button>
+            <el-button
+              v-else-if="postResultTransitionMode && result"
+              type="success"
+              size="small"
+              @click="emit('completed', result)"
+            >
+              断点衔接已焊牢！{{ isSingleCard ? '完成本次复习' : '下一题' }}
+            </el-button>
+            <el-button
+              v-else
+              type="success"
+              size="small"
+              @click="startBlindOfficialExam"
+            >
+              {{
+                practiceOnly
+                  ? '断层衔接已焊牢！开始整篇脱稿自测 →'
+                  : '断层衔接已焊牢！开始整篇脱稿正式考核 →'
+              }}
+            </el-button>
+            <el-button size="small" plain @click="retryChunkBlind">
+              再顺一遍提速
+            </el-button>
+          </template>
           <el-button
-            v-if="weakFocusOnly && nextWeakIndex !== null"
+            v-else-if="weakFocusOnly && nextWeakIndex !== null"
             type="primary"
             size="small"
             @click="goNextWeakChunk"
@@ -1799,6 +2245,14 @@ useStudyShortcuts({
 
         <div class="rf-chunk-next-bar">
           <el-button
+            v-if="faultTransitionTargets.length > 0"
+            type="warning"
+            plain
+            @click="startTransitionDrill(faultTransitionTargets)"
+          >
+            衔接闪练（{{ faultTransitionTargets.length }} 处断点）→
+          </el-button>
+          <el-button
             v-if="weakIndices.length > 0"
             type="warning"
             @click="startWeakDrillFromFull"
@@ -1822,9 +2276,20 @@ useStudyShortcuts({
                 : `当前有 ${weakIndices.length} 句薄弱项待强化`
             }}
           </span>
-          <el-button size="small" type="warning" plain @click="startWeakDrillFromFull">
-            只练薄弱段 ({{ weakIndices.length }}) →
-          </el-button>
+          <div class="rf-weak-banner-actions">
+            <el-button
+              v-if="faultTransitionTargets.length > 0"
+              size="small"
+              type="primary"
+              plain
+              @click="startTransitionDrill(faultTransitionTargets)"
+            >
+              衔接闪练 ({{ faultTransitionTargets.length }}) →
+            </el-button>
+            <el-button size="small" type="warning" plain @click="startWeakDrillFromFull">
+              只练薄弱段 ({{ weakIndices.length }}) →
+            </el-button>
+          </div>
         </div>
         <div
           v-else-if="historyOriginalWeakCount > 0 && weakIndices.length === 0 && !userSpeech.trim()"
@@ -1901,12 +2366,76 @@ useStudyShortcuts({
           </el-button>
         </div>
 
+        <!-- Anti-wandering 10s stall wakeup + 0-latency stingy cue bar -->
+        <div v-if="activeStuckIndex !== null" class="rf-stall-nudge">
+          <div class="rf-stall-nudge-top">
+            <span class="rf-stall-nudge-text">
+              已停顿 {{ stallSec }} 秒 · 卡在「<strong>{{ formatParagraphLocation(activeStuckIndex) }}</strong>」了吗？
+            </span>
+            <div class="rf-stall-nudge-actions">
+              <el-button
+                size="small"
+                :type="stallRevealedLevel >= 1 ? 'primary' : 'default'"
+                plain
+                title="仅显示抽象逻辑维度，不剧透原文（最高封顶 Good）"
+                @click="revealStallNudge(1)"
+              >
+                提示维度
+              </el-button>
+              <el-button
+                size="small"
+                :type="stallRevealedLevel >= 2 ? 'warning' : 'default'"
+                plain
+                title="仅露出开头 2 个字打破舌尖效应（最高封顶 Hard）"
+                @click="revealStallNudge(2)"
+              >
+                露前 2 字
+              </el-button>
+              <el-button
+                size="small"
+                text
+                :title="stallSoundEnabled ? '已开启轻提示音（点击静音）' : '已静音（点击开启轻提示音）'"
+                @click="toggleStallSound"
+              >
+                {{ stallSoundEnabled ? '🔔' : '🔕' }}
+              </el-button>
+              <el-button size="small" text @click="dismissStallNudge">忽略</el-button>
+            </div>
+          </div>
+
+          <div v-if="stallRevealedLevel > 0" class="rf-stall-nudge-reveal">
+            <div v-if="stallRevealedLevel >= 1" class="rf-stall-reveal-row">
+              <span class="rf-stall-reveal-label">逻辑维度：</span>
+              <el-tag
+                v-for="(cue, idx) in activeStuckCues"
+                :key="idx"
+                size="small"
+                type="primary"
+                effect="light"
+              >
+                {{ cue }}
+              </el-tag>
+            </div>
+            <div v-if="stallRevealedLevel >= 2" class="rf-stall-reveal-row">
+              <span class="rf-stall-reveal-label">开头接茬：</span>
+              <span class="rf-stall-leading">{{ activeStuckLeadingChars }}</span>
+            </div>
+            <div class="rf-stall-cap-note">
+              {{
+                stallRevealedLevel >= 2
+                  ? '已使用开头接茬（本次最高封顶 Hard），并已记入断层点以便考后衔接闪练'
+                  : '已使用逻辑维度线索（本次最高封顶 Good），并已记入断层点以便考后衔接闪练'
+              }}
+            </div>
+          </div>
+        </div>
+
         <HintPanel
           v-if="cueMode === 'off'"
           :card-id="card.id"
           :current-input="userSpeech"
           :disabled="submitting"
-          @update:hint-level="hintLevelUsed = $event"
+          @update:hint-level="hintLevelUsed = Math.max(hintLevelUsed, $event)"
         />
 
         <el-alert
@@ -1946,6 +2475,15 @@ useStudyShortcuts({
           <span>{{ result.ratingReason }}</span>
         </div>
         <div class="rf-result-actions-right">
+          <el-button
+            v-if="officialTransitionTargets.length > 0"
+            size="small"
+            type="warning"
+            plain
+            @click="startTransitionDrill(officialTransitionTargets, { fromOfficialResult: true })"
+          >
+            衔接闪练焊牢 {{ officialTransitionTargets.length }} 处断点
+          </el-button>
           <el-button
             v-if="officialResultMissed.length === 0 && judgeResult.paragraphResults.length > 3"
             size="small"
@@ -2262,6 +2800,11 @@ useStudyShortcuts({
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rf-map-right :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .rf-mastery-stat {
@@ -2297,6 +2840,155 @@ useStudyShortcuts({
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
   border-radius: 8px;
+}
+
+.rf-weak-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rf-weak-banner-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.rf-post-result-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #1e40af;
+}
+
+.rf-post-result-strip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rf-post-result-strip-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.rf-transition-trigger {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+}
+
+.rf-transition-trigger-label {
+  font-size: 12px;
+  color: #92400e;
+  margin-bottom: 6px;
+}
+
+.rf-transition-prev-text {
+  font-size: 14px;
+  line-height: 1.7;
+  color: #4b5563;
+}
+
+.rf-transition-tail {
+  color: #111827;
+  background: #fef3c7;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.rf-transition-arrow {
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #b45309;
+}
+
+.rf-stall-nudge {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  animation: rf-nudge-fade 0.25s ease-out;
+}
+
+@keyframes rf-nudge-fade {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.rf-stall-nudge-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rf-stall-nudge-text {
+  font-size: 13px;
+  color: #1e3a8a;
+}
+
+.rf-stall-nudge-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rf-stall-nudge-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.rf-stall-nudge-reveal {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed #bfdbfe;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rf-stall-reveal-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.rf-stall-reveal-label {
+  color: #1e40af;
+  font-weight: 600;
+}
+
+.rf-stall-leading {
+  font-size: 14px;
+  font-weight: 700;
+  color: #92400e;
+  background: #fef3c7;
+  padding: 1px 8px;
+  border-radius: 4px;
+}
+
+.rf-stall-cap-note {
+  font-size: 12px;
+  color: #4b5563;
 }
 
 .rf-cue-groups {

@@ -373,6 +373,68 @@ export function judgeSpeechAnswer(
   };
 }
 
+/**
+ * Detects which paragraph index the learner is most likely currently stuck on
+ * during sequential full-speech recall (0-latency, fully local).
+ * Returns null if all paragraphs have already been covered.
+ */
+export function detectNextStuckParagraphIndex(
+  paragraphs: string[],
+  keywords: string[][] = [],
+  userSpeech: string,
+): number | null {
+  if (paragraphs.length === 0) return null;
+  if (!userSpeech.trim()) return 0;
+
+  const res = judgeSpeechAnswer(paragraphs, keywords, userSpeech, { passThreshold: 0.75 });
+  let lastProgressedIdx = -1;
+
+  for (let i = 0; i < res.paragraphResults.length; i++) {
+    const pr = res.paragraphResults[i]!;
+    const hasProgress =
+      pr.matchedKeywords.length > 0 || (pr.matchedKeywords.length === 0 && pr.coverage >= 0.35);
+    if (hasProgress) {
+      lastProgressedIdx = i;
+    }
+  }
+
+  if (lastProgressedIdx === -1) return 0;
+
+  const lastPr = res.paragraphResults[lastProgressedIdx]!;
+  // Mid-sentence freeze: started this sentence but hasn't covered most of it yet
+  if (lastPr.coverage < 0.75) {
+    return lastProgressedIdx;
+  }
+
+  // Just finished sentence N -> stuck trying to start sentence N+1
+  if (lastProgressedIdx + 1 < paragraphs.length) {
+    return lastProgressedIdx + 1;
+  }
+
+  // Already reached the final sentence: check if an earlier sentence was skipped
+  const earlierMissed = res.paragraphResults.find((pr) => !pr.passed);
+  return earlierMissed ? earlierMissed.index : null;
+}
+
+/**
+ * Extracts a minimal leading character cue (default 2 chars) to break
+ * tip-of-the-tongue blocks without spoiling the sentence or full keyword.
+ */
+export function extractLeadingCueChars(paragraph: string, count = 2): string {
+  const cleaned = paragraph
+    .trim()
+    .replace(
+      /^(?:第[一二三四五六七八九十百千万0-9]+[条点段句]|[（(]?[0-9一二三四五六七八九十]+[)）\.、:：]|[①-⑳]|[-*•·])\s*/u,
+      '',
+    )
+    .replace(/^[\s\p{P}\p{S}]+/u, '');
+  if (!cleaned) return '';
+  const chars = Array.from(cleaned);
+  const take = Math.max(1, Math.min(count, chars.length));
+  const head = chars.slice(0, take).join('');
+  return chars.length > take ? `${head}…` : head;
+}
+
 const SECTION_HEADER_RE = /^#{1,3}\s+(.+)$/;
 
 /**
