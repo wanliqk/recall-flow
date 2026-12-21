@@ -48,6 +48,27 @@ function extractDigitSignature(str: string): string {
   return (str.match(/\d+/g) ?? []).join('#');
 }
 
+function isAdjacentTransposition(a: string, b: string): boolean {
+  if (a.length !== b.length || a === b) return false;
+  let foundSwap = false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      if (
+        !foundSwap &&
+        i + 1 < a.length &&
+        a[i] === b[i + 1] &&
+        a[i + 1] === b[i]
+      ) {
+        foundSwap = true;
+        i += 1;
+      } else {
+        return false;
+      }
+    }
+  }
+  return foundSwap;
+}
+
 /**
  * Checks whether two strings are within Damerau-Levenshtein distance <= 1
  * (1 substitution, 1 insertion, 1 deletion, or 1 adjacent transposition),
@@ -201,6 +222,21 @@ function matchAnchorWithContext(
         if (isWithinOneEdit(kwNorm, slice)) {
           return { start: i, end: i + winLen, matchType: 'typo' };
         }
+      }
+    }
+  }
+
+  // 3b. 5-letter pure ASCII words: tolerate ONLY standalone adjacent-letter transposition
+  //     (e.g. "Agent" <-> "agnet", "React" <-> "raect"), while strictly rejecting
+  //     substitutions/omissions/insertions, embedded substrings (e.g. "magnet"), digits, and <= 4-letter abbreviations.
+  if (cjkCount === 0 && /^[a-z]{5}$/.test(kwNorm) && spoken.chars.length >= 5) {
+    for (let i = 0; i <= spoken.chars.length - 5; i++) {
+      const prevCh = i > 0 ? spoken.chars[i - 1]! : '';
+      const nextCh = i + 5 < spoken.chars.length ? spoken.chars[i + 5]! : '';
+      if (/[a-z]/.test(prevCh) || /[a-z]/.test(nextCh)) continue;
+      const slice = spoken.chars.slice(i, i + 5).join('');
+      if (isAdjacentTransposition(kwNorm, slice)) {
+        return { start: i, end: i + 5, matchType: 'typo' };
       }
     }
   }

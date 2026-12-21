@@ -432,6 +432,27 @@ describe('speech presentation anchor judge', () => {
       '60 家门店',
       'RAG',
     ]);
+
+    // 5-letter pure ASCII standalone adjacent transposition ("Agent" <-> "agnet") passes with typo flag,
+    // while substitution ("Avent"), omission ("Agen"), or embedded substring ("magnet") MUST NOT pass!
+    const agentTransposed = judgeSpeechAnswer(
+      ['熟悉 Agent 应用开发与 React 组件设计'],
+      [['Agent', '应用开发', 'React']],
+      '熟悉 agnet应用开发 和 raect 组件设计',
+    );
+    expect(agentTransposed.passed).toBe(true);
+    expect(agentTransposed.paragraphResults[0]!.fuzzyMatches).toEqual([
+      { keyword: 'Agent', matchType: 'typo' },
+      { keyword: 'React', matchType: 'typo' },
+    ]);
+
+    const agentStrictReject = judgeSpeechAnswer(
+      ['熟悉 Agent 应用开发'],
+      [['Agent', '应用开发']],
+      '熟悉 magnet 应用开发，也做过 Avent 和 Agen 相关探索',
+    );
+    expect(agentStrictReject.passed).toBe(false);
+    expect(agentStrictReject.paragraphResults[0]!.missedKeywords).toEqual(['Agent']);
   });
 
   it('predicts FSRS-4.5 retrievability accurately and diagnoses stubborn/context-bound cards', () => {
