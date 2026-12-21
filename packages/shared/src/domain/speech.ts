@@ -132,6 +132,40 @@ interface SpokenIndexContext {
   norm: string;
   chars: string[];
   contextPinyins: string[];
+  colloquialText: string;
+  colloquialIndexMap: number[];
+}
+
+const DEMONSTRATIVE_PREFIX_RE = /^[上下这那另每某]$/;
+
+/**
+ * Strips optional colloquial "一" (normalized to "1") between a demonstrative
+ * (上/下/这/那/另/每/某) and a CJK character (e.g. "上1家公司" -> "上家公司",
+ * "这1个项目" -> "这个项目"), preserving exact index mapping back to the input string.
+ * Multi-digit numbers (e.g. "上10家") and other digits (e.g. "上2家", "1年") are untouched.
+ */
+function stripColloquialDemonstrativeOne(str: string): {
+  text: string;
+  indexMap: number[];
+} {
+  const chars = Array.from(str);
+  let text = '';
+  const indexMap: number[] = [];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    if (
+      ch === '1' &&
+      i > 0 &&
+      i + 1 < chars.length &&
+      DEMONSTRATIVE_PREFIX_RE.test(chars[i - 1]!) &&
+      isCjkChar(chars[i + 1]!)
+    ) {
+      continue;
+    }
+    text += ch;
+    indexMap.push(i);
+  }
+  return { text, indexMap };
 }
 
 function createSpokenContext(normalizedSpoken: string): SpokenIndexContext {
@@ -142,7 +176,14 @@ function createSpokenContext(normalizedSpoken: string): SpokenIndexContext {
           p.trim().toLowerCase(),
         )
       : [];
-  return { norm: normalizedSpoken, chars, contextPinyins };
+  const colloquial = stripColloquialDemonstrativeOne(normalizedSpoken);
+  return {
+    norm: normalizedSpoken,
+    chars,
+    contextPinyins,
+    colloquialText: colloquial.text,
+    colloquialIndexMap: colloquial.indexMap,
+  };
 }
 
 function matchAnchorWithContext(
@@ -155,6 +196,20 @@ function matchAnchorWithContext(
   const exactIdx = spoken.norm.indexOf(kwNorm);
   if (exactIdx !== -1) {
     return { start: exactIdx, end: exactIdx + kwNorm.length, matchType: 'exact' };
+  }
+
+  // 1b. Colloquial demonstrative "一" equivalence (e.g. "上一家公司" <-> "上家公司", "这一个" <-> "这个")
+  const kwColloquial = stripColloquialDemonstrativeOne(kwNorm).text;
+  if (
+    kwColloquial &&
+    (kwColloquial !== kwNorm || spoken.colloquialText !== spoken.norm)
+  ) {
+    const colIdx = spoken.colloquialText.indexOf(kwColloquial);
+    if (colIdx !== -1) {
+      const start = spoken.colloquialIndexMap[colIdx]!;
+      const end = spoken.colloquialIndexMap[colIdx + kwColloquial.length - 1]! + 1;
+      return { start, end, matchType: 'exact' };
+    }
   }
 
   const kwChars = Array.from(kwNorm);

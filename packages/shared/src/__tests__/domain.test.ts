@@ -456,6 +456,28 @@ describe('speech presentation anchor judge', () => {
     );
     expect(agentStrictReject.passed).toBe(false);
     expect(agentStrictReject.paragraphResults[0]!.missedKeywords).toEqual(['Agent']);
+
+    // Colloquial demonstrative "一" equivalence ("上一家公司" <-> "上家公司", "这一个" <-> "这个")
+    // while keeping quantitative numbers ("上两家", "上十家", "一年") strictly guarded!
+    const colloquialOk = judgeSpeechAnswer(
+      ['在上一家公司主导了这个项目，并在下一次迭代中上线'],
+      [['上一家公司', '这个项目', '下一次迭代']],
+      '在上家公司主导了这一个项目，并在下次迭代中上线',
+    );
+    expect(colloquialOk.passed).toBe(true);
+    expect(colloquialOk.matchedCount).toBe(3);
+
+    const quantitativeStrict = judgeSpeechAnswer(
+      ['上两家公司与上十家门店及一年经验'],
+      [['上两家公司', '上十家门店', '一年经验']],
+      '上家公司与上家门店及年经验',
+    );
+    expect(quantitativeStrict.passed).toBe(false);
+    expect(quantitativeStrict.paragraphResults[0]!.missedKeywords).toEqual([
+      '上两家公司',
+      '上十家门店',
+      '一年经验',
+    ]);
   });
 
   it('predicts FSRS-4.5 retrievability accurately and diagnoses stubborn/context-bound cards', () => {
