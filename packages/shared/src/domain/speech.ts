@@ -435,6 +435,30 @@ export function extractLeadingCueChars(paragraph: string, count = 2): string {
   return chars.length > take ? `${head}…` : head;
 }
 
+/**
+ * Counts approximate spoken character-equivalents in a speech script:
+ * - Each CJK character = 1 unit
+ * - Each ASCII word / number token = 2 units (average spoken syllable weight)
+ */
+export function countSpeechSpokenUnits(input: string | string[]): number {
+  const joined = Array.isArray(input) ? input.join(' ') : input;
+  const cjkMatches = joined.match(/[\u4e00-\u9fff]/g) ?? [];
+  const asciiWordMatches = joined.match(/[A-Za-z0-9]+/g) ?? [];
+  return cjkMatches.length + asciiWordMatches.length * 2;
+}
+
+/**
+ * Estimates a realistic target oral delivery duration in seconds at ~220 spoken units/min,
+ * rounded up to 15-second increments and clamped to [15, 600].
+ */
+export function estimateSpeechDurationSec(input: string | string[]): number {
+  const units = countSpeechSpokenUnits(input);
+  if (units <= 0) return 60;
+  const rawSec = (units / 220) * 60;
+  const rounded = Math.ceil(rawSec / 15) * 15;
+  return Math.min(600, Math.max(15, rounded));
+}
+
 const SECTION_HEADER_RE = /^#{1,3}\s+(.+)$/;
 
 /**

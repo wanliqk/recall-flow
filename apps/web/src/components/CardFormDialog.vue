@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import {
+  countSpeechSpokenUnits,
+  estimateSpeechDurationSec,
   formatSpeechDraftText,
   parseClozeTemplate,
   parseSpeechDraftText,
@@ -39,6 +41,7 @@ const saving = ref(false);
 const extractingKeywords = ref(false);
 const structuringSpeech = ref(false);
 const generatingCloze = ref(false);
+const speechDurationManual = ref(false);
 const errorMessage = ref('');
 const clauseTargetChars = ref(30);
 const clozeTextBeforeAi = ref<string | null>(null);
@@ -180,6 +183,9 @@ async function onAiStructureSpeech() {
     form.exactItemsText = formatSpeechDraftText(res.paragraphs, res.sections);
     form.exactKeywordsText = res.keywords.map((row) => row.join(' · ')).join('\n');
     form.speechCuesText = res.cues.map((row) => row.join(' · ')).join('\n');
+    if (!speechDurationManual.value) {
+      form.speechTargetDurationSec = estimateSpeechDurationSec(res.paragraphs);
+    }
     ElMessage.success(
       `AI 已将讲稿拆解为 ${res.sections.length} 个逻辑模块、${res.paragraphs.length} 条短句，并自动生成提词与锚点`,
     );
@@ -317,9 +323,11 @@ watch(
         form.exactKeywordsText = (c.keywords ?? []).map((row) => row.join(' · ')).join('\n');
         form.speechCuesText = (c.cues ?? []).map((row) => row.join(' · ')).join('\n');
         form.speechTargetDurationSec = c.targetDurationSec ?? 60;
+        speechDurationManual.value = true;
         form.notes = c.notes ?? '';
       }
     } else {
+      speechDurationManual.value = false;
       form.mode = 'flashcard';
       form.title = '';
       form.prompt = '';
@@ -340,6 +348,29 @@ watch(
   },
   { immediate: true },
 );
+
+const estimatedSpeechUnits = computed(() =>
+  form.mode === 'speech' ? countSpeechSpokenUnits(parsedSpeechDraft.value.paragraphs) : 0,
+);
+
+const estimatedSpeechDurationSec = computed(() =>
+  form.mode === 'speech' ? estimateSpeechDurationSec(parsedSpeechDraft.value.paragraphs) : 60,
+);
+
+watch(
+  () => [form.mode, form.exactItemsText] as const,
+  ([mode]) => {
+    if (mode !== 'speech' || speechDurationManual.value) return;
+    if (parsedSpeechDraft.value.paragraphs.length > 0) {
+      form.speechTargetDurationSec = estimatedSpeechDurationSec.value;
+    }
+  },
+);
+
+function applyEstimatedSpeechDuration() {
+  form.speechTargetDurationSec = estimatedSpeechDurationSec.value;
+  speechDurationManual.value = false;
+}
 
 function splitLines(text: string): string[] {
   return text
@@ -642,7 +673,27 @@ async function onSubmit() {
           />
         </el-form-item>
         <el-form-item v-else label="目标口述时长（秒）">
-          <el-input-number v-model="form.speechTargetDurationSec" :min="15" :max="600" :step="15" />
+          <div class="rf-duration-row">
+            <el-input-number
+              v-model="form.speechTargetDurationSec"
+              :min="15"
+              :max="600"
+              :step="15"
+              @change="speechDurationManual = true"
+            />
+            <span v-if="estimatedSpeechUnits > 0" class="rf-duration-hint">
+              约 {{ estimatedSpeechUnits }} 字，按正常语速推荐 {{ estimatedSpeechDurationSec }} 秒
+              <el-button
+                v-if="form.speechTargetDurationSec !== estimatedSpeechDurationSec"
+                size="small"
+                text
+                type="primary"
+                @click="applyEstimatedSpeechDuration"
+              >
+                应用推荐值
+              </el-button>
+            </span>
+          </div>
         </el-form-item>
       </template>
 
@@ -780,6 +831,21 @@ async function onSubmit() {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  gap: 4px;
+}
+
+.rf-duration-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rf-duration-hint {
+  font-size: 12px;
+  color: var(--rf-text-muted);
+  display: inline-flex;
+  align-items: center;
   gap: 4px;
 }
 </style>

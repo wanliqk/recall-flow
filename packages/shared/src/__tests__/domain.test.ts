@@ -6,6 +6,7 @@ import {
   deriveCardMastery,
   detectNextStuckParagraphIndex,
   diagnoseCardMemory,
+  estimateSpeechDurationSec,
   extractLeadingCueChars,
   formatSpeechDraftText,
   interleaveQueueByDeck,
@@ -529,5 +530,11 @@ describe('speech presentation anchor judge', () => {
 
     expect(extractLeadingCueChars('1. 熟悉数据库与接口开发')).toBe('熟悉…');
     expect(extractLeadingCueChars('“Agent 应用开发”')).toBe('Ag…');
+
+    // Target duration auto-estimation (~220 spoken units/min, rounded up to 15s steps)
+    expect(estimateSpeechDurationSec('')).toBe(60);
+    expect(estimateSpeechDurationSec('这是一段大约二十个字左右的简短开场白内容')).toBe(15);
+    expect(estimateSpeechDurationSec('字'.repeat(220))).toBe(60);
+    expect(estimateSpeechDurationSec('字'.repeat(400))).toBe(120);
   });
 });
