@@ -6,8 +6,9 @@ import {
   AGAIN_RETRY_SEC,
   createInitialSchedule,
   LEARNING_STEPS_SEC,
-  LONG_DELAY_GRADUATE_SEC,
+  OVERNIGHT_MIN_DELAY_SEC,
   RELEARNING_STEPS_SEC,
+  SAME_DAY_DELAY_GRADUATE_SEC,
   scheduleCardReview,
 } from '../lib/fsrs.js';
 
@@ -156,21 +157,46 @@ describe('FSRS scheduling and schema integrity', () => {
     expect(rGrad.scheduledDays).toBeGreaterThanOrEqual(1);
   });
 
-  it('graduates short-term Learning/Relearning card immediately on Good after >= 1h real delay', () => {
-    const t0 = new Date('2026-01-01T08:00:00.000Z');
-    const initial = createInitialSchedule('card-overnight', t0);
-    const s1 = scheduleCardReview(initial, 3, t0); // Step 0 (30s)
+  it('distinguishes short (<4h), same-day long delay (>=4h -> cap 1d), and overnight post-sleep graduation', () => {
+    // 09:00 local time
+    const tMorning = new Date(2026, 0, 1, 9, 0, 0);
+    const initial = createInitialSchedule('card-sleep-tiers', tMorning);
+    const s1 = scheduleCardReview(initial, 3, tMorning); // Learning Step 0 (30s)
     expect(s1.state).toBe(1);
 
-    // Recalled with Good after 2 hours (>= LONG_DELAY_GRADUATE_SEC) -> graduates directly to Review
-    const tLong = new Date(t0.getTime() + (LONG_DELAY_GRADUATE_SEC + 3600) * 1000);
-    const sGrad = scheduleCardReview(s1, 3, tLong);
-    expect(sGrad.state).toBe(2);
-    expect(sGrad.scheduledDays).toBeGreaterThanOrEqual(1);
-    expect(sGrad.learningSteps).toBe(0);
+    // 1. Short delay (1.5h < 4h): stays in short-term ladder (advances Step 0 -> Step 1 = 2m)
+    const tShort = new Date(tMorning.getTime() + 90 * 60 * 1000);
+    const sShort = scheduleCardReview(s1, 3, tShort);
+    expect(sShort.state).toBe(1);
+    expect(sShort.learningSteps).toBe(1);
+    expect(sShort.scheduledDays).toBe(0);
 
-    // Hard after long delay stays in Learning without premature graduation
-    const sHard = scheduleCardReview(s1, 2, tLong);
+    // 2. Same-day long delay (e.g. 09:00 -> 20:00, >= 4h, same day): graduates but capped at 1 day for overnight verification
+    const tEvening = new Date(tMorning.getTime() + (SAME_DAY_DELAY_GRADUATE_SEC + 7 * 3600) * 1000);
+    const sSameDay = scheduleCardReview(s1, 3, tEvening);
+    expect(sSameDay.state).toBe(2);
+    expect(sSameDay.scheduledDays).toBe(1);
+    expect(sSameDay.learningSteps).toBe(0);
+
+    // 3. True overnight (e.g. 22:00 -> next day 09:00, crossed calendar day & >= 6h): full FSRS graduation
+    const tBedtime = new Date(2026, 0, 1, 22, 0, 0);
+    const sBed = scheduleCardReview(createInitialSchedule('card-overnight', tBedtime), 3, tBedtime);
+    const tNextMorning = new Date(tBedtime.getTime() + (OVERNIGHT_MIN_DELAY_SEC + 5 * 3600) * 1000);
+    const sOvernight = scheduleCardReview(sBed, 3, tNextMorning);
+    expect(sOvernight.state).toBe(2);
+    expect(sOvernight.scheduledDays).toBeGreaterThanOrEqual(1);
+    expect(sOvernight.learningSteps).toBe(0);
+
+    // 4. Late-night midnight crossing with tiny gap (23:55 -> 00:05, 10m < 6h): NOT overnight, stays in ladder
+    const tLate = new Date(2026, 0, 1, 23, 55, 0);
+    const sLate = scheduleCardReview(createInitialSchedule('card-midnight', tLate), 3, tLate);
+    const tJustAfterMidnight = new Date(tLate.getTime() + 10 * 60 * 1000);
+    const sMidnight = scheduleCardReview(sLate, 3, tJustAfterMidnight);
+    expect(sMidnight.state).toBe(1);
+    expect(sMidnight.learningSteps).toBe(1);
+
+    // 5. Hard after overnight still stays in Learning without premature graduation
+    const sHard = scheduleCardReview(sBed, 2, tNextMorning);
     expect(sHard.state).toBe(1);
     expect(sHard.scheduledDays).toBe(0);
   });

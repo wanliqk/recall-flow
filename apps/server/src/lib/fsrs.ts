@@ -19,9 +19,23 @@ const scheduler = fsrs();
 export const LEARNING_STEPS_SEC = [30, 120, 600] as const;
 export const RELEARNING_STEPS_SEC = [20, 120] as const;
 export const AGAIN_RETRY_SEC = 15;
-// If a card in short-term Learning/Relearning is recalled with Good after >= 1 hour
-// (well beyond the 10-minute short-term ceiling), graduate directly to long-term FSRS Review.
-export const LONG_DELAY_GRADUATE_SEC = 3600;
+// Same-day wakeful delay (>= 4h): exits short-term ladder but caps first Review interval at 1 day
+// so the card is verified after a night of sleep consolidation.
+export const SAME_DAY_DELAY_GRADUATE_SEC = 4 * 3600;
+// True overnight post-sleep delay (crossed calendar day + >= 6h): graduates directly with full FSRS interval.
+export const OVERNIGHT_MIN_DELAY_SEC = 6 * 3600;
+
+function crossedCalendarDay(fromMs: number, toMs: number): boolean {
+  const from = new Date(fromMs);
+  const to = new Date(toMs);
+  return (
+    to.getFullYear() > from.getFullYear() ||
+    (to.getFullYear() === from.getFullYear() && to.getMonth() > from.getMonth()) ||
+    (to.getFullYear() === from.getFullYear() &&
+      to.getMonth() === from.getMonth() &&
+      to.getDate() > from.getDate())
+  );
+}
 
 export interface CardScheduleRecord {
   cardId: string;
@@ -97,20 +111,26 @@ export function scheduleCardReview(
     updatedAt: nowMs,
   };
 
-  const graduateToReview = (): CardScheduleRecord => {
-    const minDays = Math.max(1, nextCard.scheduled_days);
-    const minDue = nowMs + minDays * 24 * 60 * 60 * 1000;
+  const graduateToReview = (options?: { maxDays?: number }): CardScheduleRecord => {
+    const rawDays = Math.max(1, nextCard.scheduled_days);
+    const days = options?.maxDays !== undefined ? Math.min(rawDays, options.maxDays) : rawDays;
+    const targetDue = nowMs + days * 24 * 60 * 60 * 1000;
     return {
       ...base,
-      due: Math.max(nextCard.due.getTime(), minDue),
-      scheduledDays: minDays,
+      due: options?.maxDays !== undefined ? targetDue : Math.max(nextCard.due.getTime(), targetDue),
+      scheduledDays: days,
       learningSteps: 0,
       state: 2,
     };
   };
 
   const elapsedSinceLastMs = current.lastReview !== null ? Math.max(0, nowMs - current.lastReview) : 0;
-  const passedLongDelay = elapsedSinceLastMs >= LONG_DELAY_GRADUATE_SEC * 1000;
+  const passedOvernight =
+    current.lastReview !== null &&
+    crossedCalendarDay(current.lastReview, nowMs) &&
+    elapsedSinceLastMs >= OVERNIGHT_MIN_DELAY_SEC * 1000;
+  const passedSameDayLongDelay =
+    !passedOvernight && elapsedSinceLastMs >= SAME_DAY_DELAY_GRADUATE_SEC * 1000;
 
   // 1. New (0) or Learning (1): second -> minute step ladder before graduating to FSRS Review (2)
   if (current.state === 0 || current.state === 1) {
@@ -155,8 +175,11 @@ export function scheduleCardReview(
       };
     }
 
-    if (passedLongDelay) {
+    if (passedOvernight) {
       return graduateToReview();
+    }
+    if (passedSameDayLongDelay) {
+      return graduateToReview({ maxDays: 1 });
     }
 
     const nextStep = clampedStep + 1;
@@ -224,8 +247,11 @@ export function scheduleCardReview(
     };
   }
 
-  if (passedLongDelay) {
+  if (passedOvernight) {
     return graduateToReview();
+  }
+  if (passedSameDayLongDelay) {
+    return graduateToReview({ maxDays: 1 });
   }
 
   const nextRelearnStep = clampedRelearnStep + 1;
