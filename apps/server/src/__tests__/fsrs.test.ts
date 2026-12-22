@@ -6,6 +6,7 @@ import {
   AGAIN_RETRY_SEC,
   createInitialSchedule,
   LEARNING_STEPS_SEC,
+  LONG_DELAY_GRADUATE_SEC,
   RELEARNING_STEPS_SEC,
   scheduleCardReview,
 } from '../lib/fsrs.js';
@@ -153,5 +154,24 @@ describe('FSRS scheduling and schema integrity', () => {
     expect(rGrad.state).toBe(2);
     expect(rGrad.learningSteps).toBe(0);
     expect(rGrad.scheduledDays).toBeGreaterThanOrEqual(1);
+  });
+
+  it('graduates short-term Learning/Relearning card immediately on Good after >= 1h real delay', () => {
+    const t0 = new Date('2026-01-01T08:00:00.000Z');
+    const initial = createInitialSchedule('card-overnight', t0);
+    const s1 = scheduleCardReview(initial, 3, t0); // Step 0 (30s)
+    expect(s1.state).toBe(1);
+
+    // Recalled with Good after 2 hours (>= LONG_DELAY_GRADUATE_SEC) -> graduates directly to Review
+    const tLong = new Date(t0.getTime() + (LONG_DELAY_GRADUATE_SEC + 3600) * 1000);
+    const sGrad = scheduleCardReview(s1, 3, tLong);
+    expect(sGrad.state).toBe(2);
+    expect(sGrad.scheduledDays).toBeGreaterThanOrEqual(1);
+    expect(sGrad.learningSteps).toBe(0);
+
+    // Hard after long delay stays in Learning without premature graduation
+    const sHard = scheduleCardReview(s1, 2, tLong);
+    expect(sHard.state).toBe(1);
+    expect(sHard.scheduledDays).toBe(0);
   });
 });

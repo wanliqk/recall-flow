@@ -19,6 +19,9 @@ const scheduler = fsrs();
 export const LEARNING_STEPS_SEC = [30, 120, 600] as const;
 export const RELEARNING_STEPS_SEC = [20, 120] as const;
 export const AGAIN_RETRY_SEC = 15;
+// If a card in short-term Learning/Relearning is recalled with Good after >= 1 hour
+// (well beyond the 10-minute short-term ceiling), graduate directly to long-term FSRS Review.
+export const LONG_DELAY_GRADUATE_SEC = 3600;
 
 export interface CardScheduleRecord {
   cardId: string;
@@ -106,6 +109,9 @@ export function scheduleCardReview(
     };
   };
 
+  const elapsedSinceLastMs = current.lastReview !== null ? Math.max(0, nowMs - current.lastReview) : 0;
+  const passedLongDelay = elapsedSinceLastMs >= LONG_DELAY_GRADUATE_SEC * 1000;
+
   // 1. New (0) or Learning (1): second -> minute step ladder before graduating to FSRS Review (2)
   if (current.state === 0 || current.state === 1) {
     if (rating === 4) {
@@ -147,6 +153,10 @@ export function scheduleCardReview(
         learningSteps: 0,
         state: 1,
       };
+    }
+
+    if (passedLongDelay) {
+      return graduateToReview();
     }
 
     const nextStep = clampedStep + 1;
@@ -212,6 +222,10 @@ export function scheduleCardReview(
       learningSteps: clampedRelearnStep,
       state: 3,
     };
+  }
+
+  if (passedLongDelay) {
+    return graduateToReview();
   }
 
   const nextRelearnStep = clampedRelearnStep + 1;

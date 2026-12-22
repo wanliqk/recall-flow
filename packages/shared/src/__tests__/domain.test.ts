@@ -370,6 +370,20 @@ describe('speech presentation anchor judge', () => {
     expect(typedLong.reason).toContain('10 分 21 秒');
     expect(typedLong.reason).toContain('键盘输入');
 
+    // 2c. High-coverage long speech (98% -> rawRating 3, perfectAccuracy false) stays Good, never promotes to Easy
+    const highCovGood = computeMultiDimAutoRating({
+      mode: 'speech',
+      rawRating: 3,
+      passed: true,
+      perfectAccuracy: false,
+      hintLevelUsed: 0,
+      durationMs: 45_000,
+      targetDurationSec: 60,
+      context: { queueSource: 'mixed', peekCount: 0, warmedUpWithChunks: false },
+    });
+    expect(highCovGood.rating).toBe(3);
+    expect(highCovGood.reason).toContain('核心要点高覆盖达标（基础档 Good）');
+
     // 3. Peeked at original text -> caps to Hard (2)
     const peeked = computeMultiDimAutoRating({
       mode: 'exact',

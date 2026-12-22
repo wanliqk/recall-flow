@@ -351,9 +351,13 @@ export function createReviewRoutes(db: AppDatabase, aiGateway: AiGateway) {
       const result = judgeSpeechAnswer(content.paragraphs, content.keywords, parsed.userSpeech);
       passed = result.passed;
       perfectAccuracy = result.coverage >= 0.999;
+      // For long speeches (> 15 anchors), >= 95% anchor coverage earns Good (while Easy still requires 100%)
+      const goodAccuracy =
+        perfectAccuracy ||
+        (result.usedKeywordMode && result.totalCount > 15 && result.coverage >= 0.95);
       targetDurationSec = content.targetDurationSec ?? 60;
       itemCount = content.paragraphs.length;
-      if (perfectAccuracy) {
+      if (goodAccuracy) {
         isSelfRated = Boolean(parsed.ratingOverride);
         rawRating = parsed.ratingOverride ?? 3;
       } else if (result.passed) {

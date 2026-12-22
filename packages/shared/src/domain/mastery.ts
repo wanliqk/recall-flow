@@ -291,7 +291,13 @@ export function computeMultiDimAutoRating(input: MultiDimRatingInput): MultiDimR
   }
 
   // 1. Accuracy base
-  factors.push(input.perfectAccuracy ? '内容 100% 达标' : '部分达标（基础档 Hard）');
+  factors.push(
+    input.perfectAccuracy
+      ? '内容 100% 达标'
+      : input.rawRating >= 3
+        ? '核心要点高覆盖达标（基础档 Good）'
+        : '部分达标（基础档 Hard）',
+  );
 
   // 2. Independence (hints & peeking)
   let penalized = false;
