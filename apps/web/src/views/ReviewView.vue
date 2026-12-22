@@ -12,9 +12,11 @@ import FeynmanStudy from '@/components/review/FeynmanStudy.vue';
 import FlashcardStudy from '@/components/review/FlashcardStudy.vue';
 import SemanticQaStudy from '@/components/review/SemanticQaStudy.vue';
 import SpeechStudy from '@/components/review/SpeechStudy.vue';
+import { useMobile } from '@/composables/useMobile';
 
 const route = useRoute();
 const router = useRouter();
+const { isMobile, isTouchDevice } = useMobile();
 
 const deckId = computed(() => (route.params.id ? String(route.params.id) : undefined));
 const cardId = computed(() =>
@@ -268,7 +270,12 @@ onBeforeUnmount(stopCountdownTimer);
             inactive-text="仅练习"
           />
         </div>
-        <el-popover placement="bottom-end" trigger="hover" :width="300">
+        <el-popover
+          v-if="!isMobile && !isTouchDevice"
+          placement="bottom-end"
+          trigger="hover"
+          :width="300"
+        >
           <template #reference>
             <el-button size="small" text>⌨ 快捷键</el-button>
           </template>
@@ -628,5 +635,24 @@ onBeforeUnmount(stopCountdownTimer);
   border-radius: 4px;
   color: #111827;
   white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .rf-review-head {
+    margin-bottom: 12px;
+  }
+
+  .rf-review-head h1 {
+    font-size: 19px;
+  }
+
+  .rf-head-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .rf-distractor-body {
+    flex-wrap: wrap;
+  }
 }
 </style>

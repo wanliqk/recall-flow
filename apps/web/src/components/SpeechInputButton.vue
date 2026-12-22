@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Microphone, VideoPause } from '@element-plus/icons-vue';
 import { onBeforeUnmount, onMounted } from 'vue';
+import { useMobile } from '@/composables/useMobile';
 import { useSpeechInput } from '@/composables/useSpeechInput';
 
 const emit = defineEmits<{
@@ -18,6 +19,7 @@ const props = withDefaults(
   },
 );
 
+const { isMobile, isTouchDevice } = useMobile();
 const { isSupported, isListening, interimText, notice, start, stop } = useSpeechInput(props.lang);
 
 function toggle() {
@@ -46,15 +48,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onVoiceShortcut));
 <template>
   <div class="rf-speech-wrap">
     <el-button
+      v-if="isSupported || !isTouchDevice"
       :type="isListening ? 'danger' : 'default'"
       :icon="isListening ? VideoPause : Microphone"
       size="small"
       :disabled="disabled || !isSupported"
-      title="快捷键 Alt+V 开关语音输入"
+      :title="isTouchDevice ? '点击开关语音输入' : '快捷键 Alt+V 开关语音输入'"
       @click="toggle"
     >
-      {{ isListening ? '停止语音 (Alt+V)' : isSupported ? '语音输入 (Alt+V)' : '语音不可用' }}
+      {{
+        isListening
+          ? isMobile || isTouchDevice
+            ? '停止语音'
+            : '停止语音 (Alt+V)'
+          : isSupported
+            ? isMobile || isTouchDevice
+              ? '语音输入'
+              : '语音输入 (Alt+V)'
+            : '语音不可用'
+      }}
     </el-button>
+    <span v-else class="rf-speech-notice">可直接用手机键盘语音听写</span>
     <span v-if="isListening && interimText" class="rf-speech-interim">
       识别中：{{ interimText }}
     </span>

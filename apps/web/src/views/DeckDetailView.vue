@@ -346,4 +346,37 @@ onBeforeUnmount(() => {
 .rf-card-actions :deep(.el-button + .el-button) {
   margin-left: 0;
 }
+
+@media (max-width: 640px) {
+  .rf-detail-head h1 {
+    font-size: 19px;
+  }
+
+  .rf-detail-actions {
+    width: 100%;
+  }
+
+  .rf-detail-actions :deep(.el-button) {
+    flex: 1;
+  }
+
+  .rf-filters > :deep(.el-select),
+  .rf-filters > :deep(.el-input) {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  .rf-card-layout {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .rf-card-actions {
+    width: 100%;
+    padding-top: 8px;
+    border-top: 1px dashed #eef0f4;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+}
 </style>

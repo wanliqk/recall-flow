@@ -20,11 +20,14 @@ import { ApiClientError } from '@/api/client';
 import { fetchSpeechWeakness, RATING_LABELS, submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
+import { useMobile } from '@/composables/useMobile';
 import {
   blurActiveElement,
   focusFirstStudyInput,
   useStudyShortcuts,
 } from '@/composables/useStudyShortcuts';
+
+const { isTouchDevice, peekPopoverWidth } = useMobile();
 
 const props = defineProps<{
   card: CardDto;
@@ -1853,8 +1856,8 @@ useStudyShortcuts({
             </el-button>
             <el-popover
               placement="top"
-              trigger="hover"
-              :width="400"
+              :trigger="isTouchDevice ? 'click' : 'hover'"
+              :width="peekPopoverWidth"
               popper-class="rf-peek-popover"
               @show="onPeekShow"
               @hide="peekVisible = false"
@@ -3294,5 +3297,44 @@ useStudyShortcuts({
   color: var(--rf-text-muted);
   font-weight: 600;
   flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .rf-prompt {
+    font-size: 16px;
+    margin-bottom: 10px;
+  }
+
+  .rf-toolbar-row {
+    gap: 8px;
+  }
+
+  .rf-section-tab {
+    padding: 6px 12px;
+    font-size: 13px;
+  }
+
+  .rf-para-pill {
+    min-width: 34px;
+    height: 34px;
+    font-size: 13px;
+  }
+
+  .rf-input-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .rf-chunk-actions,
+  .rf-weak-banner-actions,
+  .rf-result-actions-right,
+  .rf-stall-nudge-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .rf-chunk-box {
+    padding: 10px;
+  }
 }
 </style>

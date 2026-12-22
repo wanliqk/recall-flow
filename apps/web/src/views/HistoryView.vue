@@ -14,8 +14,10 @@ import { useRouter } from 'vue-router';
 import { ApiClientError } from '@/api/client';
 import { fetchReviewStats, MODE_LABELS, RATING_LABELS } from '@/api/decks';
 import AppShell from '@/components/AppShell.vue';
+import { useMobile } from '@/composables/useMobile';
 
 const router = useRouter();
+const { isMobile } = useMobile();
 const stats = ref<ReviewStatsResponse | null>(null);
 const loading = ref(false);
 
@@ -612,6 +614,42 @@ onMounted(loadStats);
 
       <el-empty v-if="!stats || stats.recentLogs.length === 0" description="暂无复习记录" :image-size="60" />
 
+      <!-- Mobile card stream (< 640px): zero horizontal scrolling -->
+      <div v-else-if="isMobile" class="rf-mobile-log-list">
+        <div v-for="row in stats.recentLogs" :key="row.id" class="rf-mobile-log-card">
+          <div class="rf-mobile-log-top">
+            <button
+              type="button"
+              class="rf-log-card-link rf-mobile-log-title"
+              @click="goReviewCard({ cardId: row.cardId, deckId: row.deckId })"
+            >
+              {{ row.cardTitle || row.cardPrompt }}
+            </button>
+            <el-tag :type="ratingTagType(row.rating)" size="small">
+              {{ RATING_LABELS[row.rating] ?? row.rating }}
+            </el-tag>
+          </div>
+          <div class="rf-mobile-log-meta">
+            <span>{{ formatTime(row.reviewedAt) }}</span>
+            <span>· {{ row.deckName }}</span>
+            <span>· {{ MODE_LABELS[row.mode as CardMode] ?? row.mode }}</span>
+            <span>· 下次 {{ formatNextInterval(row) }}</span>
+          </div>
+          <div v-if="row.ratingReason" class="rf-mobile-log-reason">
+            {{ row.ratingReason }}
+          </div>
+          <div class="rf-cond-list">
+            <span
+              v-for="(part, idx) in getConditionParts(row)"
+              :key="idx"
+              class="rf-cond-chip"
+            >
+              {{ part }}
+            </span>
+          </div>
+        </div>
+      </div>
+
       <el-table v-else :data="stats.recentLogs" size="small" style="width: 100%" class="rf-log-table">
         <el-table-column label="时间" width="102">
           <template #default="{ row }">
@@ -1055,5 +1093,94 @@ onMounted(loadStats);
   padding: 1px 6px;
   border-radius: 4px;
   white-space: nowrap;
+}
+
+.rf-mobile-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rf-mobile-log-card {
+  padding: 10px 12px;
+  border: 1px solid var(--rf-border);
+  border-radius: 8px;
+  background: #fcfcfd;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rf-mobile-log-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rf-mobile-log-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.rf-mobile-log-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--rf-text-muted);
+}
+
+.rf-mobile-log-reason {
+  font-size: 12px;
+  color: #4b5563;
+  line-height: 1.5;
+}
+
+@media (max-width: 640px) {
+  .rf-page-head h1 {
+    font-size: 19px;
+  }
+
+  .rf-kpi-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+  }
+
+  .rf-kpi-value {
+    font-size: 22px;
+  }
+
+  .rf-diag-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .rf-diag-action :deep(.el-button) {
+    width: 100%;
+  }
+
+  .rf-matrix-table {
+    font-size: 12px;
+  }
+
+  .rf-matrix-table th,
+  .rf-matrix-table td {
+    padding: 6px 4px;
+  }
+
+  .rf-matrix-table th.rf-matrix-dim {
+    width: 78px;
+  }
+
+  .rf-matrix-cell {
+    min-width: 34px;
+    height: 30px;
+  }
+
+  .rf-card-head :deep(.el-select) {
+    width: 100% !important;
+  }
 }
 </style>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Collection, DataAnalysis, DocumentAdd, Refresh } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import { computed, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -15,6 +16,13 @@ const activeNav = computed(() => {
   if (route.path.startsWith('/history')) return '/history';
   return '/';
 });
+
+const navItems = [
+  { to: '/', label: '今日混刷', shortLabel: '混刷', icon: Refresh },
+  { to: '/decks', label: '卡组管理', shortLabel: '卡组', icon: Collection },
+  { to: '/import', label: '笔记转题', shortLabel: '转题', icon: DocumentAdd },
+  { to: '/history', label: '记忆诊断', shortLabel: '诊断', icon: DataAnalysis },
+] as const;
 
 async function handleLogout() {
   loggingOut.value = true;
@@ -38,32 +46,13 @@ async function handleLogout() {
 
         <nav class="rf-nav">
           <RouterLink
-            to="/"
+            v-for="item in navItems"
+            :key="item.to"
+            :to="item.to"
             class="rf-nav-link"
-            :class="{ 'is-active': activeNav === '/' }"
+            :class="{ 'is-active': activeNav === item.to }"
           >
-            今日混刷
-          </RouterLink>
-          <RouterLink
-            to="/decks"
-            class="rf-nav-link"
-            :class="{ 'is-active': activeNav === '/decks' }"
-          >
-            卡组管理
-          </RouterLink>
-          <RouterLink
-            to="/import"
-            class="rf-nav-link"
-            :class="{ 'is-active': activeNav === '/import' }"
-          >
-            笔记转题
-          </RouterLink>
-          <RouterLink
-            to="/history"
-            class="rf-nav-link"
-            :class="{ 'is-active': activeNav === '/history' }"
-          >
-            记忆诊断
+            {{ item.label }}
           </RouterLink>
         </nav>
 
@@ -76,6 +65,20 @@ async function handleLogout() {
     <main class="rf-main">
       <slot />
     </main>
+
+    <!-- Mobile bottom tab bar (< 640px) -->
+    <nav class="rf-bottom-nav" aria-label="主导航">
+      <RouterLink
+        v-for="item in navItems"
+        :key="item.to"
+        :to="item.to"
+        class="rf-bottom-tab"
+        :class="{ 'is-active': activeNav === item.to }"
+      >
+        <el-icon :size="19"><component :is="item.icon" /></el-icon>
+        <span>{{ item.shortLabel }}</span>
+      </RouterLink>
+    </nav>
   </div>
 </template>
 
@@ -92,6 +95,7 @@ async function handleLogout() {
   z-index: 20;
   background: var(--rf-surface);
   border-bottom: 1px solid var(--rf-border);
+  padding-top: env(safe-area-inset-top);
 }
 
 .rf-topbar-inner {
@@ -150,13 +154,60 @@ async function handleLogout() {
   flex: 1;
 }
 
-@media (max-width: 600px) {
-  .rf-brand-title {
-    font-size: 15px;
+.rf-bottom-nav {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .rf-topbar-inner {
+    height: 48px;
+    padding: 0 12px;
   }
-  .rf-nav-link {
-    font-size: 13px;
-    padding: 6px 8px;
+
+  .rf-brand-title {
+    font-size: 16px;
+  }
+
+  .rf-nav {
+    display: none;
+  }
+
+  .rf-main {
+    margin: 12px auto 0;
+    padding: 0 12px calc(76px + env(safe-area-inset-bottom));
+  }
+
+  .rf-bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(10px);
+    border-top: 1px solid var(--rf-border);
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+  }
+
+  .rf-bottom-tab {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 4px 0;
+    text-decoration: none;
+    font-size: 11px;
+    color: var(--rf-text-muted);
+    border-radius: 8px;
+    transition: color 0.15s ease;
+  }
+
+  .rf-bottom-tab.is-active {
+    color: #409eff;
+    font-weight: 600;
   }
 }
 </style>

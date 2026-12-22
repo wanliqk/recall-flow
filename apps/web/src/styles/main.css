@@ -56,3 +56,28 @@ body,
 .rf-submit-btn {
   width: 100%;
 }
+
+/* Mobile touch & readability baseline */
+@media (max-width: 640px) {
+  body {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Prevent iOS Safari auto-zoom when focusing inputs/textareas (< 16px triggers zoom) */
+  .el-input__inner,
+  .el-textarea__inner {
+    font-size: 16px !important;
+  }
+
+  .el-card__header {
+    padding: 12px 14px;
+  }
+
+  .el-card__body {
+    padding: 14px;
+  }
+
+  .el-dialog__body {
+    padding: 14px 16px;
+  }
+}

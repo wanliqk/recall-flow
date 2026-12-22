@@ -12,11 +12,14 @@ import { ApiClientError } from '@/api/client';
 import { RATING_LABELS, submitReview } from '@/api/decks';
 import HintPanel from '@/components/review/HintPanel.vue';
 import SpeechInputButton from '@/components/SpeechInputButton.vue';
+import { useMobile } from '@/composables/useMobile';
 import {
   blurActiveElement,
   focusFirstStudyInput,
   useStudyShortcuts,
 } from '@/composables/useStudyShortcuts';
+
+const { isTouchDevice, peekPopoverWidth } = useMobile();
 
 const props = defineProps<{
   card: CardDto;
@@ -551,8 +554,8 @@ useStudyShortcuts({
             <div class="rf-chunk-actions">
               <el-popover
                 placement="top"
-                trigger="hover"
-                :width="400"
+                :trigger="isTouchDevice ? 'click' : 'hover'"
+                :width="peekPopoverWidth"
                 popper-class="rf-peek-popover"
                 @show="onPeekShow"
                 @hide="peekVisible = false"
@@ -1113,5 +1116,17 @@ useStudyShortcuts({
 
 .rf-peek-list li.is-done {
   opacity: 0.42;
+}
+
+@media (max-width: 640px) {
+  .rf-input-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .rf-chunk-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
 }
 </style>
