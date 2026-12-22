@@ -457,15 +457,24 @@ describe('speech presentation anchor judge', () => {
     expect(agentStrictReject.passed).toBe(false);
     expect(agentStrictReject.paragraphResults[0]!.missedKeywords).toEqual(['Agent']);
 
-    // Colloquial demonstrative "一" equivalence ("上一家公司" <-> "上家公司", "这一个" <-> "这个")
+    // Colloquial demonstrative "一" & spoken functional pair equivalence
+    // ("上一家公司" <-> "上家公司", "已上线" <-> "已经上线", "可落地" <-> "可以落地", "能够转化" <-> "能转化")
     // while keeping quantitative numbers ("上两家", "上十家", "一年") strictly guarded!
     const colloquialOk = judgeSpeechAnswer(
-      ['在上一家公司主导了这个项目，并在下一次迭代中上线'],
-      [['上一家公司', '这个项目', '下一次迭代']],
-      '在上家公司主导了这一个项目，并在下次迭代中上线',
+      ['在上一家公司主导了这个项目，目前已上线，能够把需求转化为可落地功能'],
+      [['上一家公司', '这个项目', '已上线', '能够把需求', '可落地']],
+      '在上家公司主导了这一个项目，目前已经上线，能把需求转化为可以落地的功能',
     );
     expect(colloquialOk.passed).toBe(true);
-    expect(colloquialOk.matchedCount).toBe(3);
+    expect(colloquialOk.matchedCount).toBe(5);
+
+    const colloquialReverse = judgeSpeechAnswer(
+      ['目前已经上线并且支持以及部署'],
+      [['已经上线', '并且支持', '以及部署']],
+      '目前已上线并支持及部署',
+    );
+    expect(colloquialReverse.passed).toBe(true);
+    expect(colloquialReverse.matchedCount).toBe(3);
 
     const quantitativeStrict = judgeSpeechAnswer(
       ['上两家公司与上十家门店及一年经验'],

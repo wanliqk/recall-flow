@@ -137,14 +137,22 @@ interface SpokenIndexContext {
 }
 
 const DEMONSTRATIVE_PREFIX_RE = /^[上下这那另每某]$/;
+const COLLOQUIAL_PAIR_MAP: Record<string, string> = {
+  已: '经',
+  能: '够',
+  可: '以',
+  并: '且',
+};
 
 /**
- * Strips optional colloquial "一" (normalized to "1") between a demonstrative
- * (上/下/这/那/另/每/某) and a CJK character (e.g. "上1家公司" -> "上家公司",
- * "这1个项目" -> "这个项目"), preserving exact index mapping back to the input string.
- * Multi-digit numbers (e.g. "上10家") and other digits (e.g. "上2家", "1年") are untouched.
+ * Normalizes natural Chinese spoken variants into a compact canonical form while preserving
+ * exact character-index mapping back to the input string:
+ * 1) Optional colloquial "一" (normalized to "1") after demonstratives (上/下/这/那/另/每/某 + 1 + CJK),
+ *    e.g. "上1家公司" <-> "上家公司", "这1个项目" <-> "这个项目" (strictly leaves "上10家", "上2家", "1年" untouched).
+ * 2) Common spoken single/double-syllable functional pairs before a CJK char:
+ *    "已经" <-> "已", "能够" <-> "能", "可以" <-> "可", "并且" <-> "并", "以及" <-> "及".
  */
-function stripColloquialDemonstrativeOne(str: string): {
+function normalizeSpeechColloquial(str: string): {
   text: string;
   indexMap: number[];
 } {
@@ -162,6 +170,19 @@ function stripColloquialDemonstrativeOne(str: string): {
     ) {
       continue;
     }
+    if (
+      i + 2 < chars.length &&
+      COLLOQUIAL_PAIR_MAP[ch] === chars[i + 1] &&
+      isCjkChar(chars[i + 2]!)
+    ) {
+      text += ch;
+      indexMap.push(i);
+      i += 1;
+      continue;
+    }
+    if (ch === '以' && i + 2 < chars.length && chars[i + 1] === '及' && isCjkChar(chars[i + 2]!)) {
+      continue;
+    }
     text += ch;
     indexMap.push(i);
   }
@@ -176,7 +197,7 @@ function createSpokenContext(normalizedSpoken: string): SpokenIndexContext {
           p.trim().toLowerCase(),
         )
       : [];
-  const colloquial = stripColloquialDemonstrativeOne(normalizedSpoken);
+  const colloquial = normalizeSpeechColloquial(normalizedSpoken);
   return {
     norm: normalizedSpoken,
     chars,
@@ -198,8 +219,8 @@ function matchAnchorWithContext(
     return { start: exactIdx, end: exactIdx + kwNorm.length, matchType: 'exact' };
   }
 
-  // 1b. Colloquial demonstrative "一" equivalence (e.g. "上一家公司" <-> "上家公司", "这一个" <-> "这个")
-  const kwColloquial = stripColloquialDemonstrativeOne(kwNorm).text;
+  // 1b. Colloquial spoken equivalence (e.g. "上一家公司" <-> "上家公司", "已上线" <-> "已经上线", "可落地" <-> "可以落地")
+  const kwColloquial = normalizeSpeechColloquial(kwNorm).text;
   if (
     kwColloquial &&
     (kwColloquial !== kwNorm || spoken.colloquialText !== spoken.norm)
